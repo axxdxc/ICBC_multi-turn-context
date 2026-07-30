@@ -1,0 +1,53 @@
+import tempfile
+import os
+from storage.memory_store import MemoryStore
+
+
+def _cleanup_db(db_path: str):
+    """Delete a temp db file; ignore if already gone."""
+    try:
+        os.unlink(db_path)
+    except FileNotFoundError:
+        pass
+
+
+def test_save_and_get():
+    db = tempfile.mktemp(suffix=".db")
+    try:
+        ms = MemoryStore(db)
+        record = {
+            "query_info": {"raw_query": "贷款呢？", "rewritten_query": "查询华为的贷款情况", "intent_code": "customer_insight.loan"},
+            "response_content": {"model_response_text": "华为贷款余额15亿..."},
+            "raw_api_payloads": {"loan_api": {"balance": 1500000000}},
+        }
+        ms.save("sess_1", 1, record)
+
+        full = ms.get_full_record("sess_1", 1)
+        assert full is not None
+        assert full["query_info"]["intent_code"] == "customer_insight.loan"
+
+        text = ms.get_response_text("sess_1", 1)
+        assert text == "华为贷款余额15亿..."
+    finally:
+        _cleanup_db(db)
+
+
+def test_get_nonexistent():
+    db = tempfile.mktemp(suffix=".db")
+    try:
+        ms = MemoryStore(db)
+        assert ms.get_full_record("no_session", 999) is None
+        assert ms.get_response_text("no_session", 999) is None
+    finally:
+        _cleanup_db(db)
+
+
+def test_save_without_timestamp_adds_one():
+    db = tempfile.mktemp(suffix=".db")
+    try:
+        ms = MemoryStore(db)
+        ms.save("sess_1", 1, {"query_info": {}, "response_content": {}})
+        full = ms.get_full_record("sess_1", 1)
+        assert "timestamp" in full
+    finally:
+        _cleanup_db(db)
