@@ -1,4 +1,3 @@
-import uuid
 from utils.schemas import (
     RewriteResult, IntentResult, ExecutionContext, InsightResult, PipelineResponse,
 )
@@ -54,10 +53,6 @@ class Pipeline:
         if intent_result.intent_code == "unclear" or intent_result.confidence < 0.6:
             return self._handle_guidance(session_id, raw_query, rewrite_result)
 
-        # 引导结束：如果之前是 GUIDING 状态，重置
-        if state.get("guide_state", {}).get("status") == "GUIDING":
-            self._reset_guide_state(session_id)
-
         # ── 正常业务 ──
         # ⑧ ContextBridge
         exec_ctx = self.context_bridge.build_context(
@@ -106,8 +101,11 @@ class Pipeline:
 
         # 超限检查
         if current_round >= 2:
-            self.global_state.update(session_id, {"guide_state.status": "EXHAUSTED"})
             new_turn_id = state["current_turn_id"] + 1
+            self.global_state.update(session_id, {
+                "current_turn_id": new_turn_id,
+                "guide_state.status": "EXHAUSTED",
+            })
             self.memory_store.save(session_id, new_turn_id, {
                 "query_info": {
                     "raw_query": raw_query,
