@@ -91,7 +91,21 @@ class Pipeline:
 
         self._writeback_chat(session_id, raw_query, rewrite_result, new_turn_id)
 
-        return PipelineResponse(answer_text=CHAT_FALLBACK)
+        return PipelineResponse(
+            answer_text=CHAT_FALLBACK,
+            debug_info={
+                "session_id": state.get("session_id"),
+                "turn_id": new_turn_id,
+                "rewritten_query": rewrite_result.restructured_query,
+                "company_names": rewrite_result.company_names,
+                "intent_code": "chat",
+                "confidence": 0.95,
+                "need_history_response": False,
+                "referenced_turn_id": None,
+                "history_text": None,
+                "guide_state": state.get("guide_state"),
+            },
+        )
 
     def _handle_guidance(self, session_id: str, raw_query: str,
                          rewrite_result: RewriteResult) -> PipelineResponse:
@@ -114,7 +128,21 @@ class Pipeline:
                 },
                 "response_content": {"model_response_text": GUIDE_EXHAUSTED},
             })
-            return PipelineResponse(answer_text=GUIDE_EXHAUSTED)
+            return PipelineResponse(
+                answer_text=GUIDE_EXHAUSTED,
+                debug_info={
+                    "session_id": state.get("session_id"),
+                    "turn_id": new_turn_id,
+                    "rewritten_query": rewrite_result.restructured_query,
+                    "company_names": rewrite_result.company_names,
+                    "intent_code": "unclear",
+                    "confidence": 0.0,
+                    "need_history_response": False,
+                    "referenced_turn_id": None,
+                    "history_text": None,
+                    "guide_state": {"status": "EXHAUSTED", "round": current_round},
+                },
+            )
 
         # 生成澄清问题（GuideAgent 纯函数）
         guide_question = self.guide_agent.guide(
@@ -154,7 +182,26 @@ class Pipeline:
         })
 
         # ③ 返回澄清问题给用户
-        return PipelineResponse(answer_text=guide_question)
+        return PipelineResponse(
+            answer_text=guide_question,
+            debug_info={
+                "session_id": state.get("session_id"),
+                "turn_id": new_turn_id,
+                "rewritten_query": rewrite_result.restructured_query,
+                "company_names": rewrite_result.company_names,
+                "intent_code": "unclear",
+                "confidence": 0.0,
+                "need_history_response": False,
+                "referenced_turn_id": None,
+                "history_text": None,
+                "guide_state": {
+                    "status": "GUIDING",
+                    "round": new_round,
+                    "history": guide_state.get("history", []),
+                    "supplements": new_supplements,
+                },
+            },
+        )
 
     def _writeback(self, session_id: str, raw_query: str,
                    rewrite_result: RewriteResult, intent_result: IntentResult,

@@ -20,7 +20,7 @@ class Rewriter:
     def _build_history(self, state: dict) -> list[dict]:
         history = []
         for t in state.get("recent_turns", []):
-            topic = t.get("topic", "") or ""
+            topic = t.get("intent", "") or ""
             entity = t.get("key_entity", "") or ""
             summary = f"[系统回复了关于{entity}{topic}的信息]"
             history.append({
