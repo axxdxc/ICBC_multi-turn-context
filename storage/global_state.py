@@ -34,7 +34,8 @@ class GlobalState:
         self._init_table()
 
     def _init_table(self):
-        with sqlite3.connect(self.db_path) as conn:
+        conn = sqlite3.connect(self.db_path)
+        try:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS global_state (
                     session_id TEXT PRIMARY KEY,
@@ -42,6 +43,8 @@ class GlobalState:
                 )
             """)
             conn.commit()
+        finally:
+            conn.close()
 
     def _get_conn(self):
         conn = sqlite3.connect(self.db_path)
@@ -50,23 +53,30 @@ class GlobalState:
 
     def create(self, session_id: str, user_id: str = "U1001") -> dict:
         state = _default_state(session_id, user_id)
-        with self._get_conn() as conn:
+        conn = self._get_conn()
+        try:
             conn.execute(
                 "INSERT OR IGNORE INTO global_state (session_id, state_json) VALUES (?, ?)",
                 (session_id, json.dumps(state, ensure_ascii=False)),
             )
             conn.commit()
+        finally:
+            conn.close()
         return state
 
     def get(self, session_id: str) -> dict:
-        with self._get_conn() as conn:
+        conn = self._get_conn()
+        try:
             row = conn.execute(
                 "SELECT state_json FROM global_state WHERE session_id = ?",
                 (session_id,),
             ).fetchone()
             if row is None:
+                conn.close()
                 return self.create(session_id)
             return json.loads(row["state_json"])
+        finally:
+            conn.close()
 
     def update(self, session_id: str, updates: dict) -> None:
         current = self.get(session_id)
@@ -86,14 +96,20 @@ class GlobalState:
                         base[key] = value
 
         deep_merge(current, updates)
-        with self._get_conn() as conn:
+        conn = self._get_conn()
+        try:
             conn.execute(
                 "UPDATE global_state SET state_json = ? WHERE session_id = ?",
                 (json.dumps(current, ensure_ascii=False), session_id),
             )
             conn.commit()
+        finally:
+            conn.close()
 
     def delete(self, session_id: str) -> None:
-        with self._get_conn() as conn:
+        conn = self._get_conn()
+        try:
             conn.execute("DELETE FROM global_state WHERE session_id = ?", (session_id,))
             conn.commit()
+        finally:
+            conn.close()
