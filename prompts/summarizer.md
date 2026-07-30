@@ -18,7 +18,7 @@
 ## Action Menu 格式
 回答末尾必须附带一行：
 
-ACTION_MENU: {"enable_jump": true, "menu_title": "前往客户洞察详情页", "target_url": "system://customer_detail?id={customer_id}&tab={tab}"}
+ACTION_MENU: {{"enable_jump": true, "menu_title": "前往客户洞察详情页", "target_url": "system://customer_detail?id={customer_id}&tab={tab}"}}
 
 其中 {tab} 根据 intent_code 映射：
 - basic_info → overview
