@@ -51,10 +51,20 @@ class Rewriter:
     def _parse_response(self, response_text: str, raw_query: str) -> RewriteResult:
         text = response_text.strip()
         if text.startswith("```"):
-            text = text.split("\n", 1)[1]
+            lines = text.split("\n")
+            if len(lines) > 1:
+                text = "\n".join(lines[1:])
             if text.endswith("```"):
                 text = text[:-3]
-        data = json.loads(text)
+        try:
+            data = json.loads(text)
+        except (json.JSONDecodeError, ValueError):
+            return RewriteResult(
+                restructured_query=raw_query,
+                company_names=[],
+                need_history_response=False,
+                referenced_turn_id=None,
+            )
         return RewriteResult(
             restructured_query=data.get("restructured_query", raw_query),
             company_names=data.get("company_names", []),
