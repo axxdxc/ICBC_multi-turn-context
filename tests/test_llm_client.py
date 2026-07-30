@@ -1,0 +1,18 @@
+import json
+import pytest
+from utils.llm_client import LLMClient
+
+
+def test_llm_client_json_output():
+    client = LLMClient()
+    prompt = "Return a JSON object with key 'test' and value 'ok'. Only JSON, no other text."
+    result = client.call(prompt, response_format="json_object")
+    data = json.loads(result)
+    assert data["test"] == "ok"
+
+
+def test_llm_client_text_output():
+    client = LLMClient()
+    prompt = "Reply with exactly the word: hello"
+    result = client.call(prompt)
+    assert "hello" in result.lower()
