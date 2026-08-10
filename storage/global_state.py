@@ -1,6 +1,6 @@
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from config import DB_PATH
 
 
@@ -111,5 +111,33 @@ class GlobalState:
         try:
             conn.execute("DELETE FROM global_state WHERE session_id = ?", (session_id,))
             conn.commit()
+        finally:
+            conn.close()
+
+    def cleanup(self, max_age_hours: int = 24) -> list[str]:
+        """删除创建超过 max_age_hours 的会话，返回被删的 session_id 列表。
+
+        created_at 缺失或无法解析的记录视为过期一并删除。
+        """
+        now = datetime.now(timezone.utc)
+        conn = self._get_conn()
+        expired: list[str] = []
+        try:
+            rows = conn.execute(
+                "SELECT session_id, state_json FROM global_state"
+            ).fetchall()
+            for r in rows:
+                try:
+                    created = datetime.fromisoformat(
+                        json.loads(r["state_json"])["created_at"]
+                    )
+                    if now - created > timedelta(hours=max_age_hours):
+                        expired.append(r["session_id"])
+                except (KeyError, ValueError, TypeError):
+                    expired.append(r["session_id"])
+            for sid in expired:
+                conn.execute("DELETE FROM global_state WHERE session_id = ?", (sid,))
+            conn.commit()
+            return expired
         finally:
             conn.close()

@@ -1,6 +1,7 @@
 import streamlit as st
 import json
 from pipeline.orchestrator import Pipeline
+from utils.session_id import new_session_id
 
 st.set_page_config(page_title="多轮上下文 Demo", layout="wide")
 
@@ -11,7 +12,7 @@ st.caption("验证问题重构 + 全局状态 + 记忆模块在多轮对话中�
 if "pipeline" not in st.session_state:
     st.session_state.pipeline = Pipeline()
 if "session_id" not in st.session_state:
-    st.session_state.session_id = f"sess_{st.session_state.get('_counter', 0)}"
+    st.session_state.session_id = new_session_id()
 if "messages" not in st.session_state:
     st.session_state.messages = []
 if "debug_history" not in st.session_state:
@@ -119,10 +120,10 @@ with st.sidebar:
     st.code(f"Session ID: {session_id}")
 
     if st.button("新建会话"):
-        st.session_state.session_id = f"sess_{hash(str(st.session_state.get('_counter', 0)))}"
+        pipeline.cleanup_expired_sessions()
+        st.session_state.session_id = new_session_id()
         st.session_state.messages = []
         st.session_state.debug_history = []
-        st.session_state._counter = st.session_state.get("_counter", 0) + 1
         st.rerun()
 
     # 场景快速测试

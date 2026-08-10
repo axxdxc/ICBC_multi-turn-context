@@ -63,3 +63,15 @@ class MemoryStore:
         if record is None:
             return None
         return record.get("response_content", {}).get("model_response_text", None)
+
+    def cleanup_orphans(self) -> None:
+        """删除已无 global_state 记录的残留记忆（孤儿行）。"""
+        conn = self._get_conn()
+        try:
+            conn.execute(
+                "DELETE FROM memory_store WHERE session_id NOT IN "
+                "(SELECT session_id FROM global_state)"
+            )
+            conn.commit()
+        finally:
+            conn.close()

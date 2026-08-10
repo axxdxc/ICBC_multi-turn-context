@@ -1,6 +1,7 @@
 import tempfile
 import os
 from storage.memory_store import MemoryStore
+from storage.global_state import GlobalState
 
 
 def _cleanup_db(db_path: str):
@@ -49,5 +50,24 @@ def test_save_without_timestamp_adds_one():
         ms.save("sess_1", 1, {"query_info": {}, "response_content": {}})
         full = ms.get_full_record("sess_1", 1)
         assert "timestamp" in full
+    finally:
+        _cleanup_db(db)
+
+
+def test_cleanup_orphans():
+    db = tempfile.mktemp(suffix=".db")
+    try:
+        ms = MemoryStore(db)
+        gs = GlobalState(db)
+        # 有 global_state 行的 memory 记录 → 保留
+        gs.create("sess_alive")
+        ms.save("sess_alive", 1, {"query_info": {}, "response_content": {}})
+        # 无 global_state 行的孤儿 memory 记录 → 删除
+        ms.save("sess_orphan", 1, {"query_info": {}, "response_content": {}})
+
+        ms.cleanup_orphans()
+
+        assert ms.get_full_record("sess_alive", 1) is not None
+        assert ms.get_full_record("sess_orphan", 1) is None
     finally:
         _cleanup_db(db)

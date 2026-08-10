@@ -1,3 +1,4 @@
+from config import SESSION_TTL_HOURS
 from utils.schemas import (
     RewriteResult, IntentResult, ExecutionContext, InsightResult, PipelineResponse,
 )
@@ -27,8 +28,16 @@ class Pipeline:
         self.context_bridge = ContextBridge(self.memory_store, self.global_state)
         self.customer_insight = CustomerInsight(self.llm)
 
+    def cleanup_expired_sessions(self, max_age_hours: int = SESSION_TTL_HOURS) -> None:
+        """惰性清理过期会话及其残留记忆。"""
+        self.global_state.cleanup(max_age_hours)
+        self.memory_store.cleanup_orphans()
+
     def process(self, session_id: str, raw_query: str) -> PipelineResponse:
-        # ① 读全局状态
+        # ① 惰性清理过期会话（创建超过 24h）
+        self.cleanup_expired_sessions()
+
+        # ② 读全局状态
         state = self.global_state.get(session_id)
 
         # ② Rewriter

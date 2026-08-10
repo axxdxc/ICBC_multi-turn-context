@@ -1,4 +1,7 @@
 import tempfile, os
+import json
+import sqlite3
+from datetime import datetime, timezone, timedelta
 from pipeline.orchestrator import Pipeline, CHAT_FALLBACK
 
 
@@ -82,5 +85,57 @@ def test_process_customer_switch():
         p.process(sess, "华为的存款多少")
         resp = p.process(sess, "换建行看看")
         assert "建设银行" in resp.debug_info["rewritten_query"] or "建设银行" in resp.debug_info["company_names"]
+    finally:
+        os.unlink(p.db_path)
+
+
+def test_process_cleans_expired_sessions():
+    """process() 入口应清理过期会话（global_state + memory_store 联动）"""
+    p = _new_pipeline()
+    try:
+        sess_alive = "sess_alive"
+        sess_expired = "sess_expired"
+
+        # 活跃会话
+        p.process(sess_alive, "查一下华为的基本信息")
+
+        # 过期会话：建记录并把 created_at 改到 25h 前
+        p.global_state.create(sess_expired)
+        p.memory_store.save(sess_expired, 1, {"query_info": {}, "response_content": {}})
+        conn = sqlite3.connect(p.db_path)
+        try:
+            row = conn.execute(
+                "SELECT state_json FROM global_state WHERE session_id = ?",
+                (sess_expired,),
+            ).fetchone()
+            state = json.loads(row[0])
+            state["created_at"] = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+            conn.execute(
+                "UPDATE global_state SET state_json = ? WHERE session_id = ?",
+                (json.dumps(state, ensure_ascii=False), sess_expired),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        # 触发 process() → 内部惰性清理
+        p.process(sess_alive, "贷款呢？")
+
+        conn = sqlite3.connect(p.db_path)
+        try:
+            assert conn.execute(
+                "SELECT session_id FROM global_state WHERE session_id = ?",
+                (sess_expired,),
+            ).fetchone() is None
+            assert conn.execute(
+                "SELECT session_id FROM memory_store WHERE session_id = ?",
+                (sess_expired,),
+            ).fetchone() is None
+            assert conn.execute(
+                "SELECT session_id FROM global_state WHERE session_id = ?",
+                (sess_alive,),
+            ).fetchone() is not None
+        finally:
+            conn.close()
     finally:
         os.unlink(p.db_path)

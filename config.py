@@ -12,3 +12,6 @@ LLM_CONFIG = {
 }
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "demo_state.db")
+
+# 会话过期清理：创建超过该小时数的会话将被惰性清理删除
+SESSION_TTL_HOURS = 24
