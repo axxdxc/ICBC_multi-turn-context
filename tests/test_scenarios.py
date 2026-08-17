@@ -13,7 +13,7 @@ def pipeline():
 
 
 # 公司名断言统一用归一化匹配（全称/简称视为同一客户），避免 LLM 输出
-# 波动（"建行" vs "建设银行"）导致的闪断。见 assert_helpers.py。
+# 波动（"中车" vs "中国中车"）导致的闪断。见 assert_helpers.py。
 from tests.assert_helpers import assert_company_in as _assert_company_in
 
 
@@ -67,14 +67,14 @@ class TestScenarioS4:
         _assert_company_in(r2, "华为")
 
     def test_s4_correct(self, pipeline):
-        r1 = pipeline.process("sess", "帮我查下农行的存款")
+        r1 = pipeline.process("sess", "帮我查下中车的存款")
         assert r1.debug_info["intent_code"] == "customer_insight.deposit"
 
-        r2 = pipeline.process("sess", "不是农行，是农商行")
-        # 修正后应为农商行，不是农行
+        r2 = pipeline.process("sess", "不是中车，是中远海运")
+        # 修正后应为中远海运，不是中车
         names = r2.debug_info.get("company_names", [])
         rewritten = r2.debug_info.get("rewritten_query", "")
-        assert "农行" not in names and "农行" not in rewritten
+        assert "中车" not in names and "中车" not in rewritten
 
 
 class TestScenarioS5:
@@ -115,8 +115,8 @@ class TestScenarioS9:
         r1 = pipeline.process("sess", "华为的存款多少")
         assert r1.debug_info["intent_code"] == "customer_insight.deposit"
 
-        r2 = pipeline.process("sess", "换建行看看")
-        _assert_company_in(r2, "建设银行")
+        r2 = pipeline.process("sess", "换比亚迪看看")
+        _assert_company_in(r2, "比亚迪")
 
 
 class TestScenarioS11:

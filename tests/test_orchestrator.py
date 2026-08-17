@@ -634,9 +634,9 @@ def test_process_customer_switch():
     try:
         sess = "sess_t6"
         p.process(sess, "华为的存款多少")
-        resp = p.process(sess, "换建行看看")
-        # 归一化匹配：rewriter 输出"建行"或"建设银行"都算命中同一客户
-        assert_company_in(resp, "建设银行")
+        resp = p.process(sess, "换比亚迪看看")
+        # 归一化匹配：rewriter 输出"比亚迪"或"比亚迪股份有限公司"都算命中同一客户
+        assert_company_in(resp, "比亚迪")
     finally:
         os.unlink(p.db_path)
 
