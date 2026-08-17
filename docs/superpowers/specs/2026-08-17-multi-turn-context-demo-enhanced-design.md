@@ -95,6 +95,7 @@
   - `NOT_FOUND` → 提及但无实体匹配
   - `ACCESS_DENIED` → 唯一命中但不在 `allowed_customer_ids`
 - **判定顺序**：别名归一 → 候选命中 → 权限过滤 → 状态输出。候选列表**只含有权客户**（原则 7）；`ACCESS_DENIED` 仅出现在唯一命中但越权时。
+- **边界：AMBIGUOUS 但权限过滤后候选为空**（如 U1002 说「格力」，双候选都无权）→ 视为 `ACCESS_DENIED`，返回统一无权限提示，不展示候选、不落 anchor/LT。
 - 同时产出结构化 `customer_slot`（见 6.4），供 grounding 与写回使用。
 
 ### 4.2 CustomerSelector（新增 `pipeline/customer_selector.py`）—— 原则 4、5
@@ -106,6 +107,7 @@
   2. **新提问** → 清空 pending，按新问题走正常流程；
   3. **模糊** → 保留 pending，返回「请选择或继续提问」。
 - **选择答案识别**（规则，无 LLM）：`A/B/C` 字母、`1/2/3` 数字、`第X个`、候选名（含简称子串）、`就选X`。
+- **恢复执行**：命中「选择答案」后，对 `pending_selection.rewritten_query` 重新做**确定性** Resolver 解析以补齐各客户槽位（不经过 Rewriter/IntentRecognizer），点选槽位强制使用已选实体；再带完整 intent_codes 走执行（多意图 `execute_multi` / compare 保真）。
 - 不消耗 `guide_state.round`（点选与引导独立）。
 
 ### 4.3 LongTermMemory（新增 `storage/long_term_memory.py`）—— 原则 2、9
@@ -246,7 +248,7 @@ process(user_id, session_id, raw_query, selection=None)
                              + 仅成功时 LT.touch（原则 9）
 ```
 
-**点选恢复路径**：第 ② 步命中「选择答案」→ 从 `pending_selection` 取出 rewritten_query/intent_codes → 直接构建执行上下文执行，不再过 Rewriter/IntentRecognizer；执行成功后写回（anchor=所选客户，source=selection）并 LT.touch。
+**点选恢复路径**：第 ② 步命中「选择答案」→ 从 `pending_selection` 取出 rewritten_query/intent_codes → 重新过**确定性** Resolver 补齐各客户槽位（点选槽位用已选实体）→ 构建执行上下文执行，不再过 Rewriter/IntentRecognizer；执行成功后写回（anchor=所选客户，source=selection）并 LT.touch。
 
 ---
 
@@ -273,6 +275,7 @@ process(user_id, session_id, raw_query, selection=None)
   - 新增「菜单跳转」tab：展示 SceneJump 产出的 `scene_code + params` 链路。
   - 全局状态 tab：新增 `customer_slot`、`pending_selection` 展示。
 - **Session 管理**：`new_session_id()` 维持；按 `user_id` 归位会话。
+- **范围边界（原则 12）**：以上为新增功能所需的**增量 UI**，不改写既有对话/调试交互；Response Contract 迁移（前端改用 `actions`/`interaction_state` 渲染）留待 Runtime 稳定后，当前前端继续消费 V1 兼容字段（`action_menu`/`recommend_questions`/`debug_info`）。
 
 ---
 
