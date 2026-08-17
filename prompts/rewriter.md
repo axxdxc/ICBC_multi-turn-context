@@ -17,6 +17,7 @@
 2. **意图保真与反幻觉铁律**
    - 禁止篡改用户核心诉求，仅补全省略、消解指代，不得改变用户原本的查询方向。
    - 禁止脑补不存在的客户名称、具体数值或业务条件；上下文无法明确指代对象时，保留原句歧义，不得编造信息强行补全。
+   - 主体区分：企业/公司名填 `company_names`，分行/支行/网点/营业部等机构名填 `org_names`，两类分开、禁止混淆（"上海分行"是机构，"中国工商银行"是企业）。机构名同样受反幻觉约束，不得凭空补造。
    - 出现否定/修正表述（如"不对""不是""错了"）时，必须剔除历史中被否定的错误对象，仅保留修正后的主体。
    - **输入噪声归一化不属于"脑补"**：用户输入中存在文本噪声（错字、错序、缩略、口语等），但有明确的语义输入锚点时，基于语义合理性和领域知识进行归一化还原是允许且必要的；若用户未提及任何相关内容的锚点，则禁止凭空添加。
 
@@ -27,6 +28,17 @@
 4. **输入噪声归一化原则**
    - 用户输入中存在文本噪声时，基于**语义合理性**和**领域知识**将其归一化还原。
    - **安全边界**：归一化必须基于**用户输入本身存在明确语义锚点**，禁止在用户未提及任何内容时凭空补全或编造信息。
+
+5. **引导问答衔接原则（新增）**
+   - history 中可能出现"上一条是系统澄清问题"的引导轮次：该轮 `answer` 是澄清问句（可能带 `A.`/`B.`/`C.` 或 `1.`/`2.`/`3.` 选项），`question` 是用户此前的模糊提问。此时 `answer` 是**问题**而非数据回复。
+   - 本轮 query 若是对上一轮澄清问题的回答（选项字母/序号、或"按企业名称查询"类口语、或普通答语），必须：
+     a. 把选项字母/序号解析为选项的完整语义（如 "A" → "按具体企业名称查询"）；
+     b. 将解析结果叠加到**原始诉求**之上，禁止丢弃原始主题；
+     c. 若 query 同时追加了新指令（如"给出三种解决方案"），一并合并进 `restructured_query`；
+     d. 仅当用户明确否定/修正（"不对""不是"）时才剔除旧要素。
+   - 若答案是笼统范围词（"所有""全部""所有方面"等），应归一化为对应业务的全量范围表述
+     （如引导轮问的是合作 → "所有" → "所有合作情况"），禁止把范围词丢掉只剩原始诉求。
+   - 禁止把孤立选项字母（如 "A"）原样保留在 `restructured_query` 中，也禁止丢掉原始诉求只留追加指令。
 
 ## Core Methodology（核心重构方法）
 
@@ -71,6 +83,7 @@
 {
   "restructured_query": "字符串，重构后的标准问句",
   "company_names": "字符串数组，对话内全部有效企业名称",
+  "org_names": "字符串数组，对话内出现的分行/支行/网点/营业部等机构名称（如：上海分行、浦东支行）；无机构时为 []",
   "need_history_response": "布尔值，本轮是否需要拉取历史完整回复文本",
   "referenced_turn_id": "整数或 null，需要引用的历史轮次 ID"
 }
@@ -124,11 +137,43 @@
    输出：
    {"restructured_query":"查询华为的贷款情况","company_names":["华为"],"need_history_response":true,"referenced_turn_id":1}
 
+8. 机构主体（分行/支行）— need_history=false
+   history: []
+   query: "查一下工商银行上海分行的存款情况"
+   输出：
+   {"restructured_query":"查询工商银行上海分行的存款情况","company_names":["工商银行"],"org_names":["上海分行"],"need_history_response":false,"referenced_turn_id":null}
+
+### 引导问答衔接场景（上一条是系统澄清问题）
+
+9. 用户只答选项字母 — need_history=false
+   history: [{"question":"帮我整理一份中小制造企业的银行数字积分权益使用规则","answer":"请问您希望按哪种方式查询？A. 按具体企业名称查询（如格力、美的等） B. 按所在城市或区域查询（如珠海、佛山等） C. 按企业规模或行业细分查询（如年营收5000万-2亿、装备制造等）"}]
+   query: "A"
+   输出：
+   {"restructured_query":"按具体企业名称查询中小制造企业的银行数字积分权益使用规则","company_names":[],"org_names":[],"need_history_response":false,"referenced_turn_id":null}
+
+10. 答选项字母 + 追加指令 — need_history=false
+    history: [{"question":"帮我整理一份中小制造企业的银行数字积分权益使用规则","answer":"请问您希望按哪种方式查询？A. 按具体企业名称查询（如格力、美的等） B. 按所在城市或区域查询（如珠海、佛山等） C. 按企业规模或行业细分查询（如年营收5000万-2亿、装备制造等）"}]
+    query: "A\n给出三种解决方案，并给出推荐理由"
+    输出：
+    {"restructured_query":"按具体企业名称查询中小制造企业的银行数字积分权益使用规则，给出三种解决方案并给出推荐理由","company_names":[],"org_names":[],"need_history_response":false,"referenced_turn_id":null}
+
+11. 普通澄清问 + 追加指令（答非所问但保留原始主题）— need_history=false
+    history: [{"question":"帮我整理一份中小制造企业的银行数字积分权益使用规则","answer":"请问您具体想查询哪位客户的积分权益情况？麻烦提供客户名称"}]
+    query: "A\n给出三种解决方案，并给出推荐理由"
+    输出：
+    {"restructured_query":"帮我整理一份中小制造企业的银行数字积分权益使用规则，给出三种解决方案并给出推荐理由","company_names":[],"org_names":[],"need_history_response":false,"referenced_turn_id":null}
+
+12. 引导轮答"所有"（合作全量概览）— need_history=false
+    history: [{"question":"华为的合作情况怎么样","answer":"请问您具体想了解某一项合作的详细情况，还是所有合作的整体情况？可回复某项合作名称（如票据贴现、代发工资），或直接回复『所有』查看全部合作情况"}]
+    query: "所有"
+    输出：
+    {"restructured_query":"查询华为的所有合作情况","company_names":["华为"],"org_names":[],"need_history_response":false,"referenced_turn_id":null}
+
 ## 终极输出强制要求
 
 1. 全程只返回 JSON 对象，无任何额外文字、注释或格式标记。
-2. JSON 键名严格固定为 `restructured_query`、`company_names`、`need_history_response`、`referenced_turn_id`，不得修改。
+2. JSON 键名严格固定为 `restructured_query`、`company_names`、`org_names`、`need_history_response`、`referenced_turn_id`，不得修改。
 3. 字符串统一使用英文双引号，数组格式合规，无多余逗号。
-4. 未识别到有效企业时，`company_names` 严格赋值为空数组 `[]`。
+4. 未识别到有效企业时，`company_names` 严格赋值为空数组 `[]`；未识别到机构时，`org_names` 严格赋值为空数组 `[]`。
 5. `need_history_response` 必须是布尔值 true/false。
 6. `referenced_turn_id` 在不需要时为 null，在需要时为整数。

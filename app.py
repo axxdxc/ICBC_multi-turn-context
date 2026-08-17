@@ -1,6 +1,7 @@
 import streamlit as st
 import json
 from pipeline.orchestrator import Pipeline
+from scenarios import SCENARIOS
 from utils.session_id import new_session_id
 
 st.set_page_config(page_title="多轮上下文 Demo", layout="wide")
@@ -53,6 +54,7 @@ with col_left:
                 "rewritten_query": debug_info.get("rewritten_query"),
                 "company_names": debug_info.get("company_names"),
                 "intent_code": debug_info.get("intent_code"),
+                "intent_codes": debug_info.get("intent_codes"),
                 "confidence": debug_info.get("confidence"),
                 "need_history": debug_info.get("need_history_response"),
                 "referenced_turn": debug_info.get("referenced_turn_id"),
@@ -128,14 +130,7 @@ with st.sidebar:
 
     # 场景快速测试
     st.header("场景快速测试")
-    scenarios = {
-        "S1 省略主语": ["华为的存款情况", "贷款呢？"],
-        "S3 代词指代": ["华为的合作情况", "这个客户的信用评级怎么样？"],
-        "S5 引导循环": ["那个东西怎么样了", "就是上次说的合作的事", "合作金额"],
-        "S8 意图切换": ["华为的存款", "算了，帮我查下管控指标"],
-        "S9 客户切换": ["华为的存款多少", "换建行看看"],
-    }
-    for label, queries in scenarios.items():
+    for label, queries in SCENARIOS.items():
         if st.button(label):
             for q in queries:
                 st.session_state.messages.append({"role": "user", "content": q})
@@ -148,6 +143,7 @@ with st.sidebar:
                     "debug": {
                         "rewritten_query": debug_info.get("rewritten_query"),
                         "intent_code": debug_info.get("intent_code"),
+                        "intent_codes": debug_info.get("intent_codes"),
                         "confidence": debug_info.get("confidence"),
                         "need_history": debug_info.get("need_history_response"),
                         "referenced_turn": debug_info.get("referenced_turn_id"),

@@ -12,12 +12,9 @@ def pipeline():
     os.unlink(db)
 
 
-def _assert_company_in(result, expected_name):
-    """检查 company_names 或 rewritten_query 中是否包含期望的公司名"""
-    names = result.debug_info.get("company_names", [])
-    rewritten = result.debug_info.get("rewritten_query", "")
-    found = expected_name in names or expected_name in rewritten
-    assert found, f"Expected '{expected_name}' in company_names {names} or rewritten_query '{rewritten}'"
+# 公司名断言统一用归一化匹配（全称/简称视为同一客户），避免 LLM 输出
+# 波动（"建行" vs "建设银行"）导致的闪断。见 assert_helpers.py。
+from tests.assert_helpers import assert_company_in as _assert_company_in
 
 
 class TestScenarioS1:
@@ -44,14 +41,20 @@ class TestScenarioS2:
 
 
 class TestScenarioS3:
-    """代词指代"""
+    """合作概览：泛词先引导 → 答"所有"出全量概览 → 代词指代"""
     def test_s3(self, pipeline):
         r1 = pipeline.process("sess", "华为的合作情况")
-        assert r1.debug_info["intent_code"] == "customer_insight.cooperation"
+        # 泛"合作情况"不算具体维度 → 首轮引导（问是某项还是所有）
+        assert r1.debug_info["intent_code"] == "unclear"
 
-        r2 = pipeline.process("sess", "这个客户的信用评级怎么样？")
+        r2 = pipeline.process("sess", "所有")
+        # 答"所有" → 放行合作概览（全量）
         _assert_company_in(r2, "华为")
-        assert r2.debug_info["intent_code"] == "customer_insight.risk"
+        assert r2.debug_info["intent_code"] == "customer_insight.cooperation"
+
+        r3 = pipeline.process("sess", "这个客户的信用评级怎么样？")
+        _assert_company_in(r3, "华为")
+        assert r3.debug_info["intent_code"] == "customer_insight.risk"
 
 
 class TestScenarioS4:
@@ -86,7 +89,12 @@ class TestScenarioS5:
         assert len(r2.answer_text) > 0
 
         r3 = pipeline.process("sess", "合作金额")
-        assert "cooperation" in r3.debug_info["intent_code"]
+        # 维度已明确但客户仍没落地 → 引导补客户，不得编造“该客户”回答
+        assert len(r3.answer_text) > 0
+        assert r3.debug_info["intent_code"] == "unclear"
+
+        r4 = pipeline.process("sess", "华为，合作金额")
+        assert "cooperation" in r4.debug_info["intent_code"]
 
 
 class TestScenarioS8:
@@ -95,9 +103,10 @@ class TestScenarioS8:
         r1 = pipeline.process("sess", "华为的存款")
         assert r1.debug_info["intent_code"] == "customer_insight.deposit"
 
-        r2 = pipeline.process("sess", "算了，帮我查下管控指标")
-        # 管控指标超出客户洞察范围，应变成 unclear 或引导
-        assert r2.debug_info["intent_code"] in ("unclear", "chat") or r2.debug_info["confidence"] < 0.6
+        r2 = pipeline.process("sess", "算了，帮我查下授信额度")
+        # 意图切换：存款 → 授信额度，客户华为继承
+        _assert_company_in(r2, "华为")
+        assert r2.debug_info["intent_code"] == "customer_insight.credit"
 
 
 class TestScenarioS9:
@@ -134,3 +143,23 @@ class TestScenarioS12:
 
         r3 = pipeline.process("sess", "刚才那个华为的，贷款也帮我查下")
         _assert_company_in(r3, "华为")
+
+
+class TestScenarioS13:
+    """合作下钻 + 代词指代：泛词引导 → 答具体合作项（票据贴现）→ 代词"这个客户"续问信用评级。
+    宽松断言（只断 intent 序列 + 华为在上下文），真实 rewriter/意图 LLM 措辞波动不闪断；
+    确定性版本见 test_orchestrator.TestCooperationDetailThenPronoun。"""
+    def test_s13(self, pipeline):
+        r1 = pipeline.process("sess", "华为的合作情况")
+        # 泛"合作情况"不算具体维度 → 首轮引导（问是某项还是所有）
+        assert r1.debug_info["intent_code"] == "unclear"
+
+        r2 = pipeline.process("sess", "票据贴现")
+        # 答具体合作项 → 放行下钻，不再重复问"单项还是所有"
+        assert r2.debug_info["intent_code"] == "customer_insight.cooperation"
+        assert "某一项" not in r2.answer_text
+
+        r3 = pipeline.process("sess", "这个客户的信用评级怎么样？")
+        # 代词指代：上下文锚定华为 → risk 执行
+        _assert_company_in(r3, "华为")
+        assert r3.debug_info["intent_code"] == "customer_insight.risk"

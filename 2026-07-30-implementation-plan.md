@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+> **状态：✅ 已全部实现。** 初版按本计划 Task 1–16 完成并验证；上线后按「附录 A：上线后迭代记录」做了多轮增强（多意图识别、代指逃逸检测、客户落地闸门、会话生命周期管理等）。附录 A 是最新代码的唯一事实来源，与本计划正文冲突时以附录 A 为准。
+
 **Goal:** 搭建多轮上下文 Demo，验证问题重构 + 全局状态 + 记忆模块在多轮对话场景中的可行性。
 
 **Architecture:** 模块化管道手动编排——每模块独立类，Pipeline 按序调用。SQLite 持久化 GlobalState 和 MemoryStore。Streamlit 提供聊天界面 + 调试面板。LLM 通过 OpenAI 兼容 API 调用。
@@ -15,9 +17,13 @@
 - Python >= 3.11
 - LLM API 为 OpenAI 兼容接口，api_key / base_url / model 集中配置于 `config.py`
 - GuideAgent.guide() 为纯函数，存储更新由 Pipeline._handle_guidance() 负责
-- Rewriter 通过 LLM 自主判定 `need_history_response` + `referenced_turn_id`
+- Rewriter 通过 LLM 自主判定 `need_history_response` + `referenced_turn_id`，并区分 `company_names`（企业）与 `org_names`（分行/支行/网点）
 - `chat` 意图直接返回固定文案："很抱歉无法回答您，请您询问和业务相关的问题。"
-- 引导上限 2 轮，超限返回兜底文案
+- 引导上限 `MAX_GUIDE_ROUNDS = 3` 轮（config.py 配置），超限返回兜底文案
+- **多意图**：一次提问含多个业务维度时，规则层补齐 `intent_codes`，回答走 `execute_multi` 合成，不允许静默丢弃维度
+- **代指铁律**：上下文未落地客户/机构时，禁止输出"该客户/该分行"等代指；GuideAgent 输出经 `referent_check` 运行时兜底
+- **客户落地闸门**：业务回答必须锚定具体客户，`company_names` 只在出现在用户原话里时才可信（反 rewriter 幻觉）
+- 会话 ID 全局唯一（UUID4）；`created_at` 超过 `SESSION_TTL_HOURS`(24h) 的会话被惰性清理（global_state + memory_store 联动）
 - SQLite 用 stdlib `sqlite3`，不引入 ORM
 - `global_state` 表: `(session_id TEXT PRIMARY KEY, state_json TEXT)`
 - `memory_store` 表: `(session_id TEXT, turn_id INT, state_json TEXT, PRIMARY KEY(session_id, turn_id))`
@@ -2234,10 +2240,149 @@ Run: `pytest tests/ -v`
 
 完成所有 Task 后，验证以下项目：
 
-- [ ] `python -c "from pipeline.orchestrator import Pipeline; print('Import OK')"`
-- [ ] `pytest tests/ -v` 全部通过
-- [ ] `streamlit run app.py` 启动正常
-- [ ] 聊天窗口可正常对话
-- [ ] 右侧调试面板显示 GlobalState / MemoryStore 实时内容
-- [ ] 侧边栏 5 个场景快速测试按钮正常工作
-- [ ] 新建会话按钮重置所有状态
+- [x] `python -c "from pipeline.orchestrator import Pipeline; print('Import OK')"`
+- [x] `pytest tests/ -v` 全部通过
+- [x] `streamlit run app.py` 启动正常
+- [x] 聊天窗口可正常对话
+- [x] 右侧调试面板显示 GlobalState / MemoryStore 实时内容
+- [x] 侧边栏 5 个场景快速测试按钮正常工作
+- [x] 新建会话按钮重置所有状态
+
+---
+
+# 附录 A：上线后迭代记录
+
+> 初版按 Task 1–16 完成。上线后在真实多轮对话中暴露并修复了若干 bug，并增强了
+> 确定性与反幻觉能力。以下按主题记录每项变更的**背景 / 做法 / 涉及文件**。
+> 本附录是当前代码的权威描述；正文 Task 里的原始代码清单为初版形态，供追溯。
+
+## A.1 会话生命周期管理
+
+**背景**：`session_id` 曾用计数器生成，新建会话可能复用旧会话状态（修 3d589d6）。
+
+**做法**：
+- 新增 `utils/session_id.py`：`new_session_id()` 返回 `sess_` + UUID4 hex，全局唯一。
+- `config.py` 增加 `SESSION_TTL_HOURS = 24`、`MAX_GUIDE_ROUNDS = 3`。
+- `GlobalState.cleanup(max_age_hours)` 删除创建超时的会话；`MemoryStore.cleanup_orphans()`
+  联动清理孤儿记忆；`Pipeline.cleanup_expired_sessions()` 在 `process()` 入口惰性触发。
+
+**涉及文件**：`utils/session_id.py`、`config.py`、`storage/global_state.py`、`storage/memory_store.py`、
+`pipeline/orchestrator.py`、`app.py`、`tests/test_session_id.py`、`tests/test_orchestrator.py`。
+
+## A.2 引导上限 2→3 轮 + 引导 prompt 增强
+
+**背景**：真实场景"合作的事"需要 3 轮才收齐 客户名 + 具体业务维度，2 轮过严。
+
+**做法**：
+- 上限改为 `MAX_GUIDE_ROUNDS = 3`：第 1 轮问缺失信息 → 第 2 轮给选项 → 第 3 轮给最可能
+  客户猜测让用户确认（prompt 要求写出具体公司名，不得臆测）。
+- `guide_agent.md` 新增**代指铁律**：未明确客户/业务维度时禁止"该客户/该业务"式代称；
+  引导第 2 轮 supplements 为空时不臆造选项。
+
+**涉及文件**：`config.py`、`prompts/guide_agent.md`、`pipeline/guide_agent.py`、`tests/test_orchestrator.py`。
+
+## A.3 代指逃逸检测（referent_check）
+
+**背景**：模型在引导时输出"请问您是想了解该客户的存款情况吗？"——客户根本未落地，
+却用"该客户"假装已有对象（代指逃逸），误导用户以为系统记得上下文。
+
+**做法**：
+- 新增纯函数 `utils/referent_check.py`：按类别（customer/org/business）匹配定指/近指代称，
+  结合 context（supplements / company_names / anchor_customer / org_names）判断是否落地；
+  引号内容豁免；刻意排除"他/他们"等高误报词。
+- `GuideAgent.guide()` 运行时兜底：LLM 输出含未落地代指 → 用 `SAFE_GUIDE_FALLBACK`
+  安全问句替换。
+
+**涉及文件**：`utils/referent_check.py`、`pipeline/guide_agent.py`、`tests/test_guide_agent.py`。
+
+## A.4 客户落地闸门（_customer_grounded）
+
+**背景**：Rewriter 是 LLM，会幻觉补客户名——用户只说"查一下存款的情况"，却重构出
+"查询华为技术有限公司的存款情况"，系统于是对未确认客户生成"该客户"式回答。
+
+**做法**：业务回答执行前过闸门，四类信号满足其一才放行（§设计文档 8.2）：
+anchor_customer 非空 / 原话点到公司名 / 重构出的 company_names 出现在原话里 / 引导已收 supplements。
+`company_names` 必须**出现在用户原话里**才可信；否则回到引导补客户。
+
+**涉及文件**：`pipeline/orchestrator.py`（静态方法 `_customer_grounded`）、`tests/test_orchestrator.py`（TestCustomerGroundingGate）。
+
+## A.5 多意图识别（规则层确定性兜底）
+
+**背景**：LLM 单意图识别对"华为的存款和贷款"只输出第一个意图 deposit，导致回答只答存款。
+
+**做法**：
+- `IntentResult` 增加 `intent_codes: list[str]`（按提及顺序）。
+- `detect_multi_intents(text)`：扫描 `BUSINESS_KEYWORDS`，按首次出现位置排序去重。
+- `recognize()` 合并扫**用户原话 + 重构问句**（`_merge_intent_codes`）——Rewriter 重构时
+  可能丢维度（如"风险"），原话兜底补回；仅 ≥2 个业务意图才覆盖 LLM 结果，单意图
+  （compare 等）保留 LLM 语义。
+- `resolve_sufficient()` / `has_specific_business_dimension()`：引导信息足够时提前放行，
+  维度泛化（仅"合作"）时继续引导。
+
+**涉及文件**：`utils/schemas.py`、`pipeline/intent_recognizer.py`、`pipeline/orchestrator.py`、
+`pipeline/context_bridge.py`、`tests/test_intent_recognizer.py`、`tests/test_orchestrator.py`。
+
+## A.6 多意图合成回答（execute_multi）
+
+**背景**："华为的存款、贷款、授信和风险"只回 3 块——`execute_multi` 曾设
+`MAX_MULTI_INTENTS = 3` 静默截断维度。
+
+**做法**：
+- 新增 `prompts/summarizer_multi.md`：要求逐节覆盖全部维度，节标题与输入顺序一致。
+- `CustomerInsight.execute_multi()`：各维度 mock 数据拼成 `### 标签\n{data}` 区块进 prompt，
+  LLM 一次生成覆盖全部的回答；**移除截断上限**（业务意图最多 6 个，token 可控）。
+- Orchestrator 按 `len(intent_codes) >= 2` 路由 execute_multi / execute。
+
+**涉及文件**：`prompts/summarizer_multi.md`、`pipeline/customer_insight.py`、
+`pipeline/orchestrator.py`、`tests/test_customer_insight.py`、`tests/test_orchestrator.py`。
+
+## A.7 机构名区分（org_names）
+
+**背景**：场景文档 S6 用"工商银行上海分行/北京分行/浦东支行"，企业与机构混在
+`company_names` 里，代指检测无法区分。
+
+**做法**：
+- `RewriteResult` 增加 `org_names: list[str]`；Rewriter prompt 增加输出字段 + 主体区分
+  约束 + 机构 few-shot 例 8。
+- 引导时收集 `guide_state.org_names`，只采信**出现在用户原话里**的机构名（反幻觉，
+  与 A.4 同思路）；传给 `guide()` 供代指兜底绑定机构代称。
+
+**涉及文件**：`utils/schemas.py`、`pipeline/rewriter.py`、`prompts/rewriter.md`、
+`pipeline/orchestrator.py`、`pipeline/guide_agent.py`、`tests/test_rewriter.py`、`tests/test_guide_agent.py`。
+
+## A.8 简称归一化
+
+**背景**：场景文档用"换建行看看""工行"，mock 数据以全称（建设银行/工商银行）建表，
+"建行"无法解析到 C004。
+
+**做法**：`CUSTOMER_TO_ID` 维护全称+简称别名映射到同一 ID；测试侧
+`tests/assert_helpers.py` 提供 `customer_ids()` + `assert_company_in()`，断言先做
+字面/子串匹配、再做 ID 归一化匹配。
+
+**涉及文件**：`data/mock_data.py`、`tests/assert_helpers.py`、`tests/test_assert_helpers.py`、
+`tests/test_scenarios.py`、`tests/test_orchestrator.py`。
+
+## A.9 数据模型变更汇总
+
+| dataclass | 新增字段 | 说明 |
+|-----------|---------|------|
+| `RewriteResult` | `org_names: list[str]` | 机构名，与 company_names 分开 |
+| `IntentResult` | `intent_codes: list[str]` | 多意图列表（按提及顺序） |
+| `ExecutionContext` | `intent_codes: list[str]` | execute_multi 用 |
+
+## A.10 调试面板与测试配套
+
+- `app.py` 调试详情新增 `intent_codes`、`org_names` 展示；场景快速测试 S5 更新为
+  "那个东西怎么样了 / 格力，和它家合作的事 / 合作金额"。
+- 测试函数由初版约 40 增至 **106**：新增多意图识别、execute_multi 不截断、
+  客户落地闸门、代指检测、会话清理、简称归一化等用例。
+
+---
+
+# 附录 B：已知缺口与后续建议（未做）
+
+1. **referent_check supplements 误放行**：customer 落地判定 `bool(supplements)` 把非客户
+   补充词（如 `["合作"]`）当作客户已落地，存在误放行风险；因会误伤非 mock 客户场景暂保留。
+2. **Rewriter LLM 丢维度**：已用"原话兜底"缓解，但 Rewriter 本身的非确定性仍是该类问题源头。
+3. **跨客户配对 / compare**：多意图目前限同客户多维度；跨客户配对比较未做（用户明确暂缓）。
+4. **LLM-as-judge 方案三**：人员/报表/纯指示代词实体层检测未启用（用户明确暂缓）。

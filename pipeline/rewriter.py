@@ -62,12 +62,14 @@ class Rewriter:
             return RewriteResult(
                 restructured_query=raw_query,
                 company_names=[],
+                org_names=[],
                 need_history_response=False,
                 referenced_turn_id=None,
             )
         return RewriteResult(
             restructured_query=data.get("restructured_query", raw_query),
             company_names=data.get("company_names", []),
+            org_names=data.get("org_names", []),
             need_history_response=data.get("need_history_response", False),
             referenced_turn_id=data.get("referenced_turn_id"),
         )

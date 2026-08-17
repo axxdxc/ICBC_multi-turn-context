@@ -39,6 +39,7 @@ class ContextBridge:
             raw_query=raw_query,
             rewritten_query=rewrite_result.restructured_query,
             intent_code=intent_result.intent_code,
+            intent_codes=intent_result.intent_codes or [],
             target_customers=rewrite_result.company_names,
             history_text=history_text,
         )

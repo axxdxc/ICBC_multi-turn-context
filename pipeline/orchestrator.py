@@ -1,4 +1,5 @@
-from config import SESSION_TTL_HOURS
+from config import SESSION_TTL_HOURS, MAX_GUIDE_ROUNDS
+from data.mock_data import CUSTOMER_TO_ID, COOP_ITEMS
 from utils.schemas import (
     RewriteResult, IntentResult, ExecutionContext, InsightResult, PipelineResponse,
 )
@@ -14,6 +15,17 @@ from pipeline.customer_insight import CustomerInsight
 
 CHAT_FALLBACK = "很抱歉无法回答您，请您询问和业务相关的问题。"
 GUIDE_EXHAUSTED = "抱歉，我仍无法确定您的需求，请尝试完整描述您想查询的客户和业务内容。"
+
+# 用户回答引导问题时表示"全量/所有"的常见说法（合作概览直连规则用）。
+COOP_RANGE_WORDS = ("所有", "全部", "全都", "全量", "每一项", "各项")
+
+# 合作维度引导的确定性问句（绕过 LLM：模型会在用户已点名客户时仍问"哪位客户"）。
+COOP_NEED_CUSTOMER_QUESTION = "好的，您想查看合作情况，请提供客户名称方便我为您查询。"
+COOP_SINGLE_VS_ALL_QUESTION = (
+    "请问您具体想了解某一项合作的详细情况，还是所有合作的整体情况？"
+    "可回复某项合作名称（如票据贴现、代发工资、流动资金贷款、企业网银、现金管理），"
+    "或直接回复『所有』查看全部合作情况。"
+)
 
 
 class Pipeline:
@@ -50,19 +62,61 @@ class Pipeline:
         })
 
         # ③ IntentRecognizer
+        # raw_query 一并传入：多意图规则层用用户原话兜底补维度，防 rewriter 重构时丢词
         intent_result = self.intent_recognizer.recognize(
-            rewrite_result.restructured_query
+            rewrite_result.restructured_query, raw_query
         )
 
         # ── 闲聊 ──
         if intent_result.intent_code == "chat":
             return self._handle_chat(session_id, raw_query, rewrite_result)
 
-        # ── 引导 ──
+        # ── 引导(信息不足才引导)──
+        # 合作答案先判定目标：overview/detail 直接放行（答范围词→概览；答具体项→下钻）
+        # / need_customer 确定性索要客户 / None 走常规引导。防止"合作情况→引导→
+        # 答所有/答某项"在 rewriter 偏航或客户缺失时退回重复引导死循环。
+        coop_target = self._cooperation_answer_target(raw_query, state)
+        # 合作维度引导问句确定性兜底：客户已落地→问单项还是所有；未落地→要客户名。
+        # 非合作引导返回 None，走 LLM。
+        coop_guide_question = self._cooperation_guide_question(
+            raw_query, rewrite_result.restructured_query,
+            state.get("guide_state", {}), rewrite_result.company_names)
         if intent_result.intent_code == "unclear" or intent_result.confidence < 0.6:
-            return self._handle_guidance(session_id, raw_query, rewrite_result)
+            # 若已收集到 客户名+业务维度，信息足够则跳过引导直接执行
+            resolved = self.intent_recognizer.resolve_sufficient(
+                rewrite_result.restructured_query,
+                state.get("guide_state", {}).get("supplements", []),
+                rewrite_result.company_names,
+            )
+            if resolved is not None:
+                intent_result = resolved
+            elif coop_target in ("overview", "detail"):
+                intent_result = self._cooperation_intent()
+            elif coop_target == "need_customer":
+                return self._handle_guidance(
+                    session_id, raw_query, rewrite_result, force_question=COOP_NEED_CUSTOMER_QUESTION)
+            else:
+                return self._handle_guidance(
+                    session_id, raw_query, rewrite_result, force_question=coop_guide_question)
+        elif not self.intent_recognizer.has_specific_business_dimension(
+            rewrite_result.restructured_query,
+            state.get("guide_state", {}).get("supplements", []),
+        ):
+            # 业务意图但业务维度仍泛化(如仅"合作"未说明具体事项)→ 继续引导
+            if coop_target in ("overview", "detail"):
+                intent_result = self._cooperation_intent()
+            elif coop_target == "need_customer":
+                return self._handle_guidance(
+                    session_id, raw_query, rewrite_result, force_question=COOP_NEED_CUSTOMER_QUESTION)
+            else:
+                return self._handle_guidance(
+                    session_id, raw_query, rewrite_result, force_question=coop_guide_question)
 
         # ── 正常业务 ──
+        # 闸门：业务回答必须锚定到具体客户。客户未落地（本句未点名、上轮未锚定）
+        # 时一律回到引导补客户，禁止生成“该客户”式代指回答或采信模型幻觉补出的客户名。
+        if not self._customer_grounded(raw_query, rewrite_result.company_names, state):
+            return self._handle_guidance(session_id, raw_query, rewrite_result)
         # ⑧ ContextBridge
         exec_ctx = self.context_bridge.build_context(
             rewrite_result=rewrite_result,
@@ -71,8 +125,11 @@ class Pipeline:
             intent_result=intent_result,
         )
 
-        # ⑨ CustomerInsight
-        insight_result = self.customer_insight.execute(exec_ctx)
+        # ⑨ CustomerInsight（多意图合成回答；单意图走原路径）
+        if len(intent_result.intent_codes or []) >= 2:
+            insight_result = self.customer_insight.execute_multi(exec_ctx)
+        else:
+            insight_result = self.customer_insight.execute(exec_ctx)
 
         # ⑩ 写回
         self._writeback(session_id, raw_query, rewrite_result, intent_result, insight_result)
@@ -117,13 +174,14 @@ class Pipeline:
         )
 
     def _handle_guidance(self, session_id: str, raw_query: str,
-                         rewrite_result: RewriteResult) -> PipelineResponse:
+                         rewrite_result: RewriteResult,
+                         force_question: str | None = None) -> PipelineResponse:
         state = self.global_state.get(session_id)
         guide_state = state.get("guide_state", {})
         current_round = guide_state.get("round", 0)
 
-        # 超限检查
-        if current_round >= 2:
+        # 超限检查（最多 MAX_GUIDE_ROUNDS 轮引导）
+        if current_round >= MAX_GUIDE_ROUNDS:
             new_turn_id = state["current_turn_id"] + 1
             self.global_state.update(session_id, {
                 "current_turn_id": new_turn_id,
@@ -153,11 +211,19 @@ class Pipeline:
                 },
             )
 
-        # 生成澄清问题（GuideAgent 纯函数）
-        guide_question = self.guide_agent.guide(
-            rewritten_query=rewrite_result.restructured_query,
-            guide_state=guide_state,
-        )
+        if force_question is not None:
+            # 确定性澄清问题（如合作概览但客户未落地 → 直接索要客户名），
+            # 绕过 LLM 引导，避免模型重复问"单项还是所有"造成死循环。
+            guide_question = force_question
+        else:
+            # 生成澄清问题（GuideAgent 纯函数）
+            # org_names 传给运行时兜底：引导问题提到"该分行"等机构代称时，
+            # 若上下文已落地机构则可绑定（不算逃逸），否则照常拦截。
+            guide_question = self.guide_agent.guide(
+                rewritten_query=rewrite_result.restructured_query,
+                guide_state=guide_state,
+                org_names=guide_state.get("org_names", []),
+            )
 
         new_round = current_round + 1
         new_turn_id = state["current_turn_id"] + 1
@@ -178,6 +244,13 @@ class Pipeline:
             if name not in new_supplements:
                 new_supplements.append(name)
 
+        # 机构名同样只采信“出现在用户原话里”的，防 rewriter 幻觉补出机构名
+        #（与 _customer_grounded 的反幻觉思路一致）
+        new_org_names = list(guide_state.get("org_names", []))
+        for name in rewrite_result.org_names:
+            if name and name in raw_query and name not in new_org_names:
+                new_org_names.append(name)
+
         self.global_state.update(session_id, {
             "current_turn_id": new_turn_id,
             "guide_state.status": "GUIDING",
@@ -188,6 +261,7 @@ class Pipeline:
                 "user_supplement": rewrite_result.restructured_query,
             }],
             "guide_state.supplements": new_supplements,
+            "guide_state.org_names": new_org_names,
         })
 
         # ③ 返回澄清问题给用户
@@ -198,6 +272,7 @@ class Pipeline:
                 "turn_id": new_turn_id,
                 "rewritten_query": rewrite_result.restructured_query,
                 "company_names": rewrite_result.company_names,
+                "org_names": rewrite_result.org_names,
                 "intent_code": "unclear",
                 "confidence": 0.0,
                 "need_history_response": False,
@@ -208,6 +283,7 @@ class Pipeline:
                     "round": new_round,
                     "history": guide_state.get("history", []),
                     "supplements": new_supplements,
+                    "org_names": new_org_names,
                 },
             },
         )
@@ -291,12 +367,115 @@ class Pipeline:
             "recent_turns": recent,
         })
 
+    @staticmethod
+    def _cooperation_answer_target(raw_query: str, state: dict) -> str | None:
+        """合作引导答案的目标判定：
+        - "overview": 上一轮是合作引导、本轮答范围词、客户已落地 → 放行全量概览；
+        - "detail": 上一轮是合作引导、本轮答具体合作项名（如"企业网银"）→ 放行下钻明细；
+        - "need_customer": 合作引导答案但客户未落地 → 需先补客户名（确定性索要，
+          避免 LLM 引导重复问"单项还是所有"造成死循环）；
+        - None: 不是合作回答，走常规引导。
+
+        话题是否"合作"以上一引导轮 user_supplement（触发引导那轮的重构原文）判定，
+        比 LLM 生成的引导问题措辞可靠得多；raw_query 判定是否答了范围词或具体合作项。
+        具体合作项判定与 _cooperation_mock 保持一致：以 COOP_ITEMS 键名做子串匹配
+        （raw_query 是用户原话，是最忠实的信息源）。即使 rewriter 归一化偏航
+        （把"所有"重构成了"合作的所有情况"之类）、引导问题措辞没含"所有"，
+        客户落地时也直接放行，避免退回无休止引导。
+        """
+        guide_state = state.get("guide_state") or {}
+        history = guide_state.get("history") or []
+        if not history:
+            return None
+        last_supplement = history[-1].get("user_supplement", "") or ""
+        if "合作" not in last_supplement:
+            return None
+        if any(item and item in raw_query for item in COOP_ITEMS):
+            if guide_state.get("supplements"):
+                return "detail"
+            if any(alias and alias in raw_query for alias in CUSTOMER_TO_ID):
+                return "detail"
+            return "need_customer"
+        if not any(w in raw_query for w in COOP_RANGE_WORDS):
+            return None
+        if guide_state.get("supplements"):
+            return "overview"
+        if any(alias and alias in raw_query for alias in CUSTOMER_TO_ID):
+            return "overview"
+        return "need_customer"
+
+    @staticmethod
+    def _cooperation_guide_question(raw_query: str, rewritten_query: str,
+                                    guide_state: dict, company_names: list[str]) -> str | None:
+        """合作维度引导的确定性问句；非合作引导返回 None（走 LLM）。
+
+        LLM 引导问句不可靠：用户已点名客户（如"介绍一下跟格力的合作情况"）时
+        仍可能生成"请问您想了解哪位客户的合作情况？"。这里只要主题是泛"合作"
+        就用确定性问句（客户已落地→问单项还是所有；未落地→先要客户名），
+        与 _cooperation_answer_target 路由配合，让合作链路完全摆脱 LLM 措辞波动。
+
+        作答轮判定：上一引导轮若已问过"单项还是所有"（本函数的确定性问句），
+        本轮即视为它的作答轮，不再重复发同一问句——答具体合作项（COOP_ITEMS
+        命中）由 _cooperation_answer_target 的 detail 分支放行执行；其余作答交给
+        LLM 引导给出更具体追问，避免"问→答→又问同一句"死循环。
+
+        客户是否落地只采信用户原话里明确点名的（supplements 或 company_names 或
+        已知客户别名出现在 raw_query），不采信重构器幻觉补出的客户名。
+        """
+        if "合作" not in rewritten_query:
+            return None
+        customer_known = bool(guide_state.get("supplements")) or any(
+            n and n in raw_query for n in company_names
+        ) or any(a and a in raw_query for a in CUSTOMER_TO_ID)
+        history = guide_state.get("history") or []
+        prev_question = (history[-1].get("agent_question") if history else "") or ""
+        if "某一项" in prev_question:
+            return None
+        if customer_known:
+            return COOP_SINGLE_VS_ALL_QUESTION
+        return COOP_NEED_CUSTOMER_QUESTION
+
+    @staticmethod
+    def _cooperation_intent() -> IntentResult:
+        """合作意图（概览与下钻共用）：执行层由 _cooperation_mock 依据 query 是否命中
+        具体合作项名决定输出全量概览还是单项明细。"""
+        return IntentResult(
+            intent_code="customer_insight.cooperation",
+            confidence=0.8,
+            intent_codes=["customer_insight.cooperation"],
+        )
+
+    @staticmethod
+    def _customer_grounded(raw_query: str, company_names: list[str], state: dict) -> bool:
+        """客户是否已落地。信号满足其一即可：
+          1. 上一轮已锚定（anchor_customer）
+          2. 本轮在用户原话中点到了公司名
+          3. 本轮重构出的公司名出现在用户原话里（含简称归一化场景）
+          4. 引导期间已收集到 supplements（上一轮是引导轮但已确认过客户）
+          5. 已知客户表的任一别名直接出现在用户原话里（确定性兜底：重构器
+             是 LLM，可能漏提或把"农行"归一化成"中国农业银行"导致 2/3 命中失败，
+             这里直接拿用户原话对已知客户表做子串匹配，客户表里明确写了就落地）
+
+        刻意不以“本轮 company_names 非空”作为充分条件——那会被 rewriter 的
+        幻觉客户名（如“查一下存款的情况”→华为技术有限公司）骗过。兜底同理
+        只采信用户原话里明确写出的已知客户，不采信重构器幻觉名。
+        """
+        if state.get("anchor_customer"):
+            return True
+        if any(name and name in raw_query for name in company_names):
+            return True
+        supplements = (state.get("guide_state") or {}).get("supplements") or []
+        if supplements:
+            return True
+        return any(alias and alias in raw_query for alias in CUSTOMER_TO_ID)
+
     def _reset_guide_state(self, session_id: str) -> None:
         self.global_state.update(session_id, {
             "guide_state.status": "IDLE",
             "guide_state.round": 0,
             "guide_state.history": [],
             "guide_state.supplements": [],
+            "guide_state.org_names": [],
         })
 
     def _recommend(self, intent_code: str, state: dict) -> list[str]:
@@ -322,9 +501,11 @@ class Pipeline:
             "turn_id": state.get("current_turn_id", 0) + 1,
             "rewritten_query": rewrite_result.restructured_query,
             "company_names": rewrite_result.company_names,
+            "org_names": rewrite_result.org_names,
             "need_history_response": rewrite_result.need_history_response,
             "referenced_turn_id": rewrite_result.referenced_turn_id,
             "intent_code": intent_result.intent_code,
+            "intent_codes": intent_result.intent_codes or [],
             "confidence": intent_result.confidence,
             "history_text": exec_ctx.history_text,
             "guide_state": state.get("guide_state"),
