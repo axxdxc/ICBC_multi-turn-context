@@ -12,6 +12,7 @@ from pipeline.intent_recognizer import IntentRecognizer
 from pipeline.guide_agent import GuideAgent
 from pipeline.context_bridge import ContextBridge
 from pipeline.customer_insight import CustomerInsight
+from pipeline.customer_resolver import CustomerResolver
 
 
 CHAT_FALLBACK = "很抱歉无法回答您，请您询问和业务相关的问题。"
@@ -40,6 +41,7 @@ class Pipeline:
         self.guide_agent = GuideAgent(self.llm)
         self.context_bridge = ContextBridge(self.memory_store, self.global_state)
         self.customer_insight = CustomerInsight(self.llm)
+        self.customer_resolver = CustomerResolver()
 
     def cleanup_expired_sessions(self, max_age_hours: int = SESSION_TTL_HOURS) -> None:
         """惰性清理过期会话及其残留记忆。"""
@@ -112,15 +114,81 @@ class Pipeline:
 
     def _customer_resolution(self, user_id: str, session_id: str, raw_query: str,
                              rewrite_result: RewriteResult) -> tuple[list[CustomerSlot], list[ResolutionResult]]:
-        """客户槽位解析（P2 前恒空）。"""
-        return [], []
+        """反幻觉解析：只解析出现在用户原话里的公司名；重写器漏提时按 mention 级整句兜底（调整 3）。"""
+        names = [n for n in rewrite_result.company_names if n and n in raw_query]
+        if names:
+            results = self.customer_resolver.resolve(names, user_id)
+        else:
+            results = self.customer_resolver.resolve_query_text(raw_query, user_id)
+        slots = [
+            CustomerSlot(slot_id=r.slot_id, status=r.status, customer_id=r.customer_id,
+                         customer_name=r.customer_name,
+                         source="explicit" if r.status == "RESOLVED" else None)
+            for r in results
+        ]
+        slots = self._merge_guide_supplements(user_id, slots,
+                                              self.global_state.get(session_id, user_id))
+        # global_state 是 JSON 落库，存 dict 形式（与 guide_state.history 等一致）
+        self.global_state.update(session_id, {
+            "customer_slots": [
+                {"slot_id": s.slot_id, "status": s.status,
+                 "customer_id": s.customer_id, "customer_name": s.customer_name,
+                 "source": s.source}
+                for s in slots
+            ],
+        }, user_id=user_id)
+        return slots, results
+
+    def _merge_guide_supplements(self, user_id: str, slots: list[CustomerSlot],
+                                 state: dict) -> list[CustomerSlot]:
+        """引导补全轮收集到的已知客户 supplements → 结构化 customer_slots（调整 4 更理想版）。
+
+        只并入"当前 user 有权限且能解析到实体"的名字；按 customer_id 去重、不覆盖已有槽位。
+        grounding 此后主要依据 anchor + RESOLVED slot，不再依赖模糊 supplements 判断。
+        """
+        guide = state.get("guide_state") or {}
+        supplements = guide.get("supplements") or []
+        if not supplements:
+            return slots
+        merged = list(slots)
+        seen = {s.customer_id for s in merged if s.customer_id}
+        next_idx = len(merged) + 1
+        for sup in supplements:
+            res = self.customer_resolver.resolve([sup], user_id)
+            if not res:
+                continue
+            r = res[0]
+            if r.status in ("RESOLVED", "AMBIGUOUS") and r.customer_id not in seen:
+                merged.append(CustomerSlot(slot_id=f"slot_{next_idx}", status=r.status,
+                                           customer_id=r.customer_id,
+                                           customer_name=r.customer_name, source="guide"))
+                if r.customer_id:
+                    seen.add(r.customer_id)
+                next_idx += 1
+        return merged
+
+    def _is_grounded(self, state: dict, slots: list[CustomerSlot], user_id: str) -> bool:
+        """客户落地判定（调整 4/6）：anchor 或 RESOLVED 槽位；AMBIGUOUS 不算 grounded
+        （P2 不进业务执行，P3 由 _route 引向点选）。引导补全轮兜底：按**真实 user_id**
+        解析 supplements，只认有权限的已知实体（防幻觉 + 不破坏权限语义）。"""
+        if state.get("anchor_customer"):
+            return True
+        if any(s.status == "RESOLVED" for s in slots):
+            return True
+        guide = state.get("guide_state") or {}
+        if guide.get("supplements"):
+            for sup in guide.get("supplements", []):
+                res = self.customer_resolver.resolve([sup], user_id)
+                if res and res[0].status in ("RESOLVED", "AMBIGUOUS"):
+                    return True
+        return False
 
     def _route(self, user_id: str, session_id: str, raw_query: str,
                rewrite_result: RewriteResult, intent_result: IntentResult,
                resolution, state: dict) -> tuple[PipelineResponse | None, IntentResult]:
         """引导 / 正常业务路由。
 
-        保留原 process() 的 coop 判定 → 引导分支 → _customer_grounded 闸门逻辑。
+        保留原 process() 的 coop 判定 → 引导分支 → _is_grounded 闸门逻辑。
         返回 (response, intent_result)：response 非 None 表示应返回该引导响应；
         response 为 None 表示应进入统一业务尾链执行（用返回的 intent_result 执行）。
 
@@ -128,6 +196,15 @@ class Pipeline:
         改写后的意图必须到达执行尾链（_build_debug / _recommend / Insight 分发均依赖），
         因此把最终 intent_result 一并返回，避免拆方法后丢失改写（行为不变）。
         """
+        slots, results = resolution
+
+        # ── 越权优先：任一槽位 ACCESS_DENIED → 整体拒绝（不展示越权数据，不做部分回答）
+        denied = next((r for r in results if r.status == "ACCESS_DENIED"), None)
+        if denied:
+            return (self._handle_access_denied(session_id, raw_query, rewrite_result,
+                                               denied.customer_name, user_id=user_id),
+                    intent_result)
+
         # ── 引导(信息不足才引导)──
         # 合作答案先判定目标：overview/detail 直接放行（答范围词→概览；答具体项→下钻）
         # / need_customer 确定性索要客户 / None 走常规引导。防止"合作情况→引导→
@@ -174,9 +251,10 @@ class Pipeline:
                     force_question=coop_guide_question, user_id=user_id), intent_result)
 
         # ── 正常业务 ──
-        # 闸门：业务回答必须锚定到具体客户。客户未落地（本句未点名、上轮未锚定）
-        # 时一律回到引导补客户，禁止生成"该客户"式代指回答或采信模型幻觉补出的客户名。
-        if not self._customer_grounded(raw_query, rewrite_result.company_names, state):
+        # 闸门：业务回答必须锚定到具体客户。客户未落地（本句未点名、上轮未锚定、
+        # 歧义未消解）时一律回到引导补客户，禁止生成"该客户"式代指回答或采信
+        # 模型幻觉补出的客户名。AMBIGUOUS 不算 grounded（调整 6，P2 进引导澄清）。
+        if not self._is_grounded(state, slots, user_id):
             return (self._handle_guidance(session_id, raw_query, rewrite_result, user_id=user_id),
                     intent_result)
         # 返回 None 表示应执行
@@ -354,7 +432,7 @@ class Pipeline:
                 new_supplements.append(name)
 
         # 机构名同样只采信"出现在用户原话里"的，防 rewriter 幻觉补出机构名
-        #（与 _customer_grounded 的反幻觉思路一致）
+        #（与 _customer_resolution 的反幻觉思路一致）
         new_org_names = list(guide_state.get("org_names", []))
         for name in rewrite_result.org_names:
             if name and name in raw_query and name not in new_org_names:
@@ -376,6 +454,7 @@ class Pipeline:
         # ③ 返回澄清问题给用户
         return PipelineResponse(
             answer_text=guide_question,
+            interaction_state=InteractionState.AWAITING_GUIDANCE,
             debug_info={
                 "session_id": state.get("session_id"),
                 "turn_id": new_turn_id,
@@ -395,6 +474,29 @@ class Pipeline:
                     "org_names": new_org_names,
                 },
             },
+        )
+
+    def _handle_access_denied(self, session_id: str, raw_query: str,
+                              rewrite_result: RewriteResult, customer_name: str,
+                              user_id: str = "U1001") -> PipelineResponse:
+        """越权拦截：不写 anchor / answered_intents / LT（不推进对话业务状态），
+        仅记记忆 + 推进轮次，整体拒绝并提示联系管理员。"""
+        state = self.global_state.get(session_id, user_id)
+        new_turn_id = state["current_turn_id"] + 1
+        name = customer_name or "该客户"
+        text = f"您无权限查看「{name}」的客户数据，请联系管理员开通访问权限。"
+        self.memory_store.save(session_id, new_turn_id, {
+            "query_info": {"raw_query": raw_query,
+                           "rewritten_query": rewrite_result.restructured_query,
+                           "intent_code": "access_denied"},
+            "response_content": {"model_response_text": text},
+        }, user_id=user_id)
+        self.global_state.update(session_id, {"current_turn_id": new_turn_id}, user_id=user_id)
+        return PipelineResponse(
+            interaction_state=InteractionState.ACCESS_DENIED,
+            answer_text=text,
+            debug_info={"intent_code": "access_denied", "turn_id": new_turn_id,
+                        "customer_slots": self.global_state.get(session_id, user_id).get("customer_slots")},
         )
 
     def _writeback(self, session_id: str, raw_query: str,
@@ -555,30 +657,6 @@ class Pipeline:
             confidence=0.8,
             intent_codes=["customer_insight.cooperation"],
         )
-
-    @staticmethod
-    def _customer_grounded(raw_query: str, company_names: list[str], state: dict) -> bool:
-        """客户是否已落地。信号满足其一即可：
-          1. 上一轮已锚定（anchor_customer）
-          2. 本轮在用户原话中点到了公司名
-          3. 本轮重构出的公司名出现在用户原话里（含简称归一化场景）
-          4. 引导期间已收集到 supplements（上一轮是引导轮但已确认过客户）
-          5. 已知客户表的任一别名直接出现在用户原话里（确定性兜底：重构器
-             是 LLM，可能漏提或把"农行"归一化成"中国农业银行"导致 2/3 命中失败，
-             这里直接拿用户原话对已知客户表做子串匹配，客户表里明确写了就落地）
-
-        刻意不以“本轮 company_names 非空”作为充分条件——那会被 rewriter 的
-        幻觉客户名（如“查一下存款的情况”→华为技术有限公司）骗过。兜底同理
-        只采信用户原话里明确写出的已知客户，不采信重构器幻觉名。
-        """
-        if state.get("anchor_customer"):
-            return True
-        if any(name and name in raw_query for name in company_names):
-            return True
-        supplements = (state.get("guide_state") or {}).get("supplements") or []
-        if supplements:
-            return True
-        return any(alias and alias in raw_query for alias in CUSTOMER_TO_ID)
 
     def _reset_guide_state(self, session_id: str, user_id: str = "U1001") -> None:
         self.global_state.update(session_id, {

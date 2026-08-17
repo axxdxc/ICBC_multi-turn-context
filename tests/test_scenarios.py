@@ -67,10 +67,13 @@ class TestScenarioS4:
         _assert_company_in(r2, "华为")
 
     def test_s4_correct(self, pipeline):
-        r1 = pipeline.process("sess", "帮我查下中车的存款")
+        # P2（T8）起接入行级权限：中车/中远海运（C003/C004）仅对 U1002 开放，
+        # U1001 会被 ACCESS_DENIED 拦截。本场景是"修正客户"链路，改用 U1002
+        # 保持对话原样，仍验证"修正后不再出现中车"。
+        r1 = pipeline.process("sess", "帮我查下中车的存款", user_id="U1002")
         assert r1.debug_info["intent_code"] == "customer_insight.deposit"
 
-        r2 = pipeline.process("sess", "不是中车，是中远海运")
+        r2 = pipeline.process("sess", "不是中车，是中远海运", user_id="U1002")
         # 修正后应为中远海运，不是中车
         names = r2.debug_info.get("company_names", [])
         rewritten = r2.debug_info.get("rewritten_query", "")

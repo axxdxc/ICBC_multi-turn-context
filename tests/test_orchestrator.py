@@ -152,19 +152,21 @@ def test_vague_business_dimension_still_guides(monkeypatch):
 
 
 def test_specific_business_dimension_executes(monkeypatch):
-    """业务维度已具体（如“合作金额”）→ 直接放行执行。"""
+    """业务维度已具体（如“合作金额”）但客户为歧义（格力→珠海/武汉）→ P2 阶段
+    AMBIGUOUS 不算 grounded，不执行业务，进引导澄清（调整 6）。P3 的 T10 再改为
+    期望 AWAITING_CUSTOMER_SELECTION。"""
     p = _new_pipeline()
     rr = RewriteResult("查询格力合作金额", ["格力"])
     monkeypatch.setattr(p.rewriter, "rewrite", lambda raw, state: rr)
     monkeypatch.setattr(p.intent_recognizer, "recognize",
                         lambda q, raw=None: IntentResult("customer_insight.cooperation", 0.9))
     monkeypatch.setattr(p.customer_insight, "execute", lambda ctx: InsightResult("合作金额数据"))
-    monkeypatch.setattr(p.guide_agent, "guide", lambda *a, **k: (_ for _ in ()).throw(AssertionError("不应进入引导")))
+    monkeypatch.setattr(p.guide_agent, "guide", lambda *a, **k: "格力有多家实体，请明确您要查看哪一家")
     try:
         sess = "sess_spec"
         resp = p.process(sess, "格力，合作金额")
-        assert resp.answer_text == "合作金额数据"
-        assert resp.debug_info["intent_code"] == "customer_insight.cooperation"
+        assert resp.interaction_state.name == "AWAITING_GUIDANCE"
+        assert resp.debug_info["intent_code"] == "unclear"
     finally:
         os.unlink(p.db_path)
 
@@ -546,33 +548,6 @@ class TestCooperationGuideQuestion:
 
 class TestCustomerGroundingGate:
     """客户落地闸门：无锚定客户的业务提问必须回到引导，禁止生成“该客户”式回答或采信幻觉客户名。"""
-
-    def test_grounded_logic(self):
-        p = _new_pipeline()
-        try:
-            state_empty = {}
-            assert p._customer_grounded("查一下存款的情况", ["华为技术有限公司"], state_empty) is False
-            assert p._customer_grounded("华为的存款情况", ["华为"], state_empty) is True
-            assert p._customer_grounded("贷款呢？", ["华为"],
-                                        {"anchor_customer": {"customer_name": "华为", "confirmed_at_turn": 1}}) is True
-            # 上一轮是引导轮但 supplements 已收集到客户 → 视为落地
-            assert p._customer_grounded("这个客户的信用评级怎么样？", ["华为"],
-                                        {"guide_state": {"supplements": ["华为"]}}) is True
-        finally:
-            os.unlink(p.db_path)
-
-    def test_known_customer_alias_in_raw_query_grounds(self):
-        """已知客户别名直接出现在用户原话（即使重构器漏提 company_names）→ 应视为已落地。
-        反幻觉立场不变：只采信用户原话里明确写出的已知客户，不采信重构器幻觉名。"""
-        p = _new_pipeline()
-        try:
-            # 重构器漏提"农行"（company_names 空）→ 已知客户表兜底放行
-            assert p._customer_grounded("帮我查下农行的存款", [], {}) is True
-            # 用户原话确实不含已知客户 → 兜底不误伤,照旧拦截
-            assert p._customer_grounded("查一下存款的情况", [], {}) is False
-            assert p._customer_grounded("中小制造企业的积分权益使用规则", [], {}) is False
-        finally:
-            os.unlink(p.db_path)
 
     def test_no_customer_business_query_guides(self, monkeypatch):
         """客户未落地（company_names 空且无锚点）→ 走引导补客户，不允许执行业务回答。"""
