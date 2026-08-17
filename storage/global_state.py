@@ -14,6 +14,8 @@ def _default_state(session_id: str, user_id: str = "U1001") -> dict:
         "region_code": "021",
         "branch_id": "B001",
         "anchor_customer": None,
+        "customer_slots": [],
+        "pending_selection": None,
         "need_history_response": False,
         "referenced_turn_id": None,
         "last_turn": {},
@@ -38,8 +40,10 @@ class GlobalState:
         try:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS global_state (
-                    session_id TEXT PRIMARY KEY,
-                    state_json TEXT NOT NULL
+                    user_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    state_json TEXT NOT NULL,
+                    PRIMARY KEY (user_id, session_id)
                 )
             """)
             conn.commit()
@@ -56,30 +60,29 @@ class GlobalState:
         conn = self._get_conn()
         try:
             conn.execute(
-                "INSERT OR IGNORE INTO global_state (session_id, state_json) VALUES (?, ?)",
-                (session_id, json.dumps(state, ensure_ascii=False)),
+                "INSERT OR IGNORE INTO global_state (user_id, session_id, state_json) VALUES (?, ?, ?)",
+                (user_id, session_id, json.dumps(state, ensure_ascii=False)),
             )
             conn.commit()
         finally:
             conn.close()
         return state
 
-    def get(self, session_id: str) -> dict:
+    def get(self, session_id: str, user_id: str = "U1001") -> dict:
         conn = self._get_conn()
         try:
             row = conn.execute(
-                "SELECT state_json FROM global_state WHERE session_id = ?",
-                (session_id,),
+                "SELECT state_json FROM global_state WHERE user_id = ? AND session_id = ?",
+                (user_id, session_id),
             ).fetchone()
             if row is None:
-                conn.close()
-                return self.create(session_id)
+                return self.create(session_id, user_id)
             return json.loads(row["state_json"])
         finally:
             conn.close()
 
-    def update(self, session_id: str, updates: dict) -> None:
-        current = self.get(session_id)
+    def update(self, session_id: str, updates: dict, user_id: str = "U1001") -> None:
+        current = self.get(session_id, user_id)
 
         def deep_merge(base, overrides):
             for key, value in overrides.items():
@@ -99,17 +102,20 @@ class GlobalState:
         conn = self._get_conn()
         try:
             conn.execute(
-                "UPDATE global_state SET state_json = ? WHERE session_id = ?",
-                (json.dumps(current, ensure_ascii=False), session_id),
+                "UPDATE global_state SET state_json = ? WHERE user_id = ? AND session_id = ?",
+                (json.dumps(current, ensure_ascii=False), user_id, session_id),
             )
             conn.commit()
         finally:
             conn.close()
 
-    def delete(self, session_id: str) -> None:
+    def delete(self, session_id: str, user_id: str = "U1001") -> None:
         conn = self._get_conn()
         try:
-            conn.execute("DELETE FROM global_state WHERE session_id = ?", (session_id,))
+            conn.execute(
+                "DELETE FROM global_state WHERE user_id = ? AND session_id = ?",
+                (user_id, session_id),
+            )
             conn.commit()
         finally:
             conn.close()
@@ -122,9 +128,10 @@ class GlobalState:
         now = datetime.now(timezone.utc)
         conn = self._get_conn()
         expired: list[str] = []
+        expired_keys: list[tuple[str, str]] = []
         try:
             rows = conn.execute(
-                "SELECT session_id, state_json FROM global_state"
+                "SELECT user_id, session_id, state_json FROM global_state"
             ).fetchall()
             for r in rows:
                 try:
@@ -133,10 +140,15 @@ class GlobalState:
                     )
                     if now - created > timedelta(hours=max_age_hours):
                         expired.append(r["session_id"])
+                        expired_keys.append((r["user_id"], r["session_id"]))
                 except (KeyError, ValueError, TypeError):
                     expired.append(r["session_id"])
-            for sid in expired:
-                conn.execute("DELETE FROM global_state WHERE session_id = ?", (sid,))
+                    expired_keys.append((r["user_id"], r["session_id"]))
+            for user_id, sid in expired_keys:
+                conn.execute(
+                    "DELETE FROM global_state WHERE user_id = ? AND session_id = ?",
+                    (user_id, sid),
+                )
             conn.commit()
             return expired
         finally:

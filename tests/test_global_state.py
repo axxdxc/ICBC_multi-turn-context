@@ -6,6 +6,32 @@ from datetime import datetime, timezone, timedelta
 from storage.global_state import GlobalState
 
 
+def _db():
+    return tempfile.mktemp(suffix=".db")
+
+
+def test_user_session_isolated():
+    db = _db(); g = GlobalState(db)
+    try:
+        g.create("sess_1", user_id="U1001")
+        g.create("sess_1", user_id="U1002")          # 同名 session 不同 user 各自独立
+        g.update("sess_1", {"anchor_customer": {"customer_name": "华为", "confirmed_at_turn": 1}}, user_id="U1001")
+        assert g.get("sess_1", user_id="U1001")["anchor_customer"]["customer_name"] == "华为"
+        assert g.get("sess_1", user_id="U1002")["anchor_customer"] is None
+    finally:
+        os.unlink(db)
+
+
+def test_new_default_has_customer_slots():
+    db = _db(); g = GlobalState(db)
+    try:
+        s = g.get("sess_new", user_id="U1001")
+        assert s["customer_slots"] == []
+        assert s["pending_selection"] is None
+    finally:
+        os.unlink(db)
+
+
 def test_create_and_get():
     db = tempfile.mktemp(suffix=".db")
     try:
