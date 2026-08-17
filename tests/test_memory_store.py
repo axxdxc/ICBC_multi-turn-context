@@ -71,3 +71,14 @@ def test_cleanup_orphans():
         assert ms.get_full_record("sess_orphan", 1) is None
     finally:
         _cleanup_db(db)
+
+
+def test_memory_user_isolated():
+    db = tempfile.mktemp(suffix=".db"); m = MemoryStore(db)
+    try:
+        m.save("s1", 1, {"query_info": {"raw_query": "华为存款"}, "response_content": {"model_response_text": "A"}}, user_id="U1001")
+        m.save("s1", 1, {"query_info": {"raw_query": "中车存款"}, "response_content": {"model_response_text": "B"}}, user_id="U1002")
+        assert m.get_full_record("s1", 1, user_id="U1001")["response_content"]["model_response_text"] == "A"
+        assert m.get_full_record("s1", 1, user_id="U1002")["response_content"]["model_response_text"] == "B"
+    finally:
+        os.unlink(db)
