@@ -14,9 +14,10 @@ class ContextBridge:
         raw_query: str,
         session_id: str,
         intent_result: IntentResult,
+        user_id: str = "U1001",
     ) -> ExecutionContext:
         # 1. 读取拉取标志
-        state = self.global_state.get(session_id)
+        state = self.global_state.get(session_id, user_id)
         need_history = state.get("need_history_response", False)
         referenced_turn_id = state.get("referenced_turn_id")
 
@@ -26,13 +27,14 @@ class ContextBridge:
             history_text = self.memory_store.get_response_text(
                 session_id=session_id,
                 turn_id=referenced_turn_id,
+                user_id=user_id,
             )
 
         # 3. 重置标志
         self.global_state.update(session_id, {
             "need_history_response": False,
             "referenced_turn_id": None,
-        })
+        }, user_id=user_id)
 
         # 4. 组装执行上下文
         return ExecutionContext(

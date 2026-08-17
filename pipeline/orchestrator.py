@@ -2,6 +2,7 @@ from config import SESSION_TTL_HOURS, MAX_GUIDE_ROUNDS
 from data.mock_data import CUSTOMER_TO_ID, COOP_ITEMS
 from utils.schemas import (
     RewriteResult, IntentResult, ExecutionContext, InsightResult, PipelineResponse,
+    InteractionState, CustomerSlot, ResolutionResult,
 )
 from utils.llm_client import LLMClient
 from storage.global_state import GlobalState
@@ -45,32 +46,88 @@ class Pipeline:
         self.global_state.cleanup(max_age_hours)
         self.memory_store.cleanup_orphans()
 
-    def process(self, session_id: str, raw_query: str) -> PipelineResponse:
+    def process(self, session_id: str, raw_query: str,
+                user_id: str = "U1001", selection=None) -> PipelineResponse:
         # ① 惰性清理过期会话（创建超过 24h）
         self.cleanup_expired_sessions()
 
-        # ② 读全局状态
-        state = self.global_state.get(session_id)
+        # ② 读全局状态（按 user 隔离）
+        state = self._load_context(user_id, session_id)
 
-        # ② Rewriter
+        # ②.5 待定选择门（P3 前恒 None）
+        early = self._pending_interaction(user_id, session_id, raw_query, selection)
+        if early is not None:
+            return early
+
+        # ③ Rewriter + 写拉取标志 + ④ IntentRecognizer
+        rewrite_result, intent_result = self._nlu(raw_query, state, session_id, user_id)
+
+        # ── 闲聊 ──
+        if intent_result.intent_code == "chat":
+            return self._handle_chat(session_id, raw_query, rewrite_result, user_id=user_id)
+
+        # ── 客户解析（P2 前恒空）──
+        resolution = self._customer_resolution(user_id, session_id, raw_query, rewrite_result)
+
+        # ── 引导 / 正常业务路由 ──
+        routed, intent_result = self._route(
+            user_id, session_id, raw_query, rewrite_result,
+            intent_result, resolution, state)
+        if routed is not None:
+            return routed
+
+        # 统一业务尾链：_execute → _persist → _post_process → 构造响应
+        return self._complete_business_execution(
+            user_id, session_id, raw_query, rewrite_result, intent_result, resolution, state)
+
+    # ─────────────────────────── 阶段方法（行为不变） ───────────────────────────
+
+    def _load_context(self, user_id: str, session_id: str) -> dict:
+        """读全局状态（按 user 隔离）。"""
+        return self.global_state.get(session_id, user_id)
+
+    def _pending_interaction(self, user_id: str, session_id: str, raw_query: str,
+                             selection) -> PipelineResponse | None:
+        """待定选择门（P3 前恒 None）。"""
+        return None
+
+    def _nlu(self, raw_query: str, state: dict, session_id: str,
+             user_id: str = "U1001") -> tuple[RewriteResult, IntentResult]:
+        """Rewriter + 写拉取标志 + IntentRecognizer。"""
+        # Rewriter
         rewrite_result = self.rewriter.rewrite(raw_query, state)
 
-        # ②.5 写拉取标志
+        # 写拉取标志
         self.global_state.update(session_id, {
             "need_history_response": rewrite_result.need_history_response,
             "referenced_turn_id": rewrite_result.referenced_turn_id,
-        })
+        }, user_id=user_id)
 
-        # ③ IntentRecognizer
+        # IntentRecognizer
         # raw_query 一并传入：多意图规则层用用户原话兜底补维度，防 rewriter 重构时丢词
         intent_result = self.intent_recognizer.recognize(
             rewrite_result.restructured_query, raw_query
         )
+        return rewrite_result, intent_result
 
-        # ── 闲聊 ──
-        if intent_result.intent_code == "chat":
-            return self._handle_chat(session_id, raw_query, rewrite_result)
+    def _customer_resolution(self, user_id: str, session_id: str, raw_query: str,
+                             rewrite_result: RewriteResult) -> tuple[list[CustomerSlot], list[ResolutionResult]]:
+        """客户槽位解析（P2 前恒空）。"""
+        return [], []
 
+    def _route(self, user_id: str, session_id: str, raw_query: str,
+               rewrite_result: RewriteResult, intent_result: IntentResult,
+               resolution, state: dict) -> tuple[PipelineResponse | None, IntentResult]:
+        """引导 / 正常业务路由。
+
+        保留原 process() 的 coop 判定 → 引导分支 → _customer_grounded 闸门逻辑。
+        返回 (response, intent_result)：response 非 None 表示应返回该引导响应；
+        response 为 None 表示应进入统一业务尾链执行（用返回的 intent_result 执行）。
+
+        注意：引导逻辑可能改写 intent_result（resolve_sufficient 或合作确定性意图），
+        改写后的意图必须到达执行尾链（_build_debug / _recommend / Insight 分发均依赖），
+        因此把最终 intent_result 一并返回，避免拆方法后丢失改写（行为不变）。
+        """
         # ── 引导(信息不足才引导)──
         # 合作答案先判定目标：overview/detail 直接放行（答范围词→概览；答具体项→下钻）
         # / need_customer 确定性索要客户 / None 走常规引导。防止"合作情况→引导→
@@ -93,11 +150,13 @@ class Pipeline:
             elif coop_target in ("overview", "detail"):
                 intent_result = self._cooperation_intent()
             elif coop_target == "need_customer":
-                return self._handle_guidance(
-                    session_id, raw_query, rewrite_result, force_question=COOP_NEED_CUSTOMER_QUESTION)
+                return (self._handle_guidance(
+                    session_id, raw_query, rewrite_result,
+                    force_question=COOP_NEED_CUSTOMER_QUESTION, user_id=user_id), intent_result)
             else:
-                return self._handle_guidance(
-                    session_id, raw_query, rewrite_result, force_question=coop_guide_question)
+                return (self._handle_guidance(
+                    session_id, raw_query, rewrite_result,
+                    force_question=coop_guide_question, user_id=user_id), intent_result)
         elif not self.intent_recognizer.has_specific_business_dimension(
             rewrite_result.restructured_query,
             state.get("guide_state", {}).get("supplements", []),
@@ -106,44 +165,93 @@ class Pipeline:
             if coop_target in ("overview", "detail"):
                 intent_result = self._cooperation_intent()
             elif coop_target == "need_customer":
-                return self._handle_guidance(
-                    session_id, raw_query, rewrite_result, force_question=COOP_NEED_CUSTOMER_QUESTION)
+                return (self._handle_guidance(
+                    session_id, raw_query, rewrite_result,
+                    force_question=COOP_NEED_CUSTOMER_QUESTION, user_id=user_id), intent_result)
             else:
-                return self._handle_guidance(
-                    session_id, raw_query, rewrite_result, force_question=coop_guide_question)
+                return (self._handle_guidance(
+                    session_id, raw_query, rewrite_result,
+                    force_question=coop_guide_question, user_id=user_id), intent_result)
 
         # ── 正常业务 ──
         # 闸门：业务回答必须锚定到具体客户。客户未落地（本句未点名、上轮未锚定）
-        # 时一律回到引导补客户，禁止生成“该客户”式代指回答或采信模型幻觉补出的客户名。
+        # 时一律回到引导补客户，禁止生成"该客户"式代指回答或采信模型幻觉补出的客户名。
         if not self._customer_grounded(raw_query, rewrite_result.company_names, state):
-            return self._handle_guidance(session_id, raw_query, rewrite_result)
-        # ⑧ ContextBridge
+            return (self._handle_guidance(session_id, raw_query, rewrite_result, user_id=user_id),
+                    intent_result)
+        # 返回 None 表示应执行
+        return None, intent_result
+
+    def _execute(self, user_id: str, session_id: str, raw_query: str,
+                 rewrite_result: RewriteResult, intent_result: IntentResult,
+                 resolution) -> tuple[InsightResult, ExecutionContext]:
+        """构建执行上下文（内部填 user_id / customer_ids 后跑 Insight）。"""
         exec_ctx = self.context_bridge.build_context(
-            rewrite_result=rewrite_result,
-            raw_query=raw_query,
-            session_id=session_id,
-            intent_result=intent_result,
-        )
+            rewrite_result=rewrite_result, raw_query=raw_query,
+            session_id=session_id, intent_result=intent_result, user_id=user_id)
+        slots, _ = resolution
+        exec_ctx.user_id = user_id
+        exec_ctx.customer_ids = [s.customer_id for s in slots
+                                 if s.status == "RESOLVED" and s.customer_id]
+        insight_result = self._run_insight(exec_ctx, intent_result)
+        return insight_result, exec_ctx
 
-        # ⑨ CustomerInsight（多意图合成回答；单意图走原路径）
+    def _run_insight(self, exec_ctx: ExecutionContext,
+                     intent_result: IntentResult) -> InsightResult:
+        """CustomerInsight（多意图合成回答；单意图走原路径）。"""
         if len(intent_result.intent_codes or []) >= 2:
-            insight_result = self.customer_insight.execute_multi(exec_ctx)
+            return self.customer_insight.execute_multi(exec_ctx)
+        return self.customer_insight.execute(exec_ctx)
+
+    def _complete_business_execution(self, user_id, session_id, raw_query, rewrite_result,
+                                     intent_result, resolution, state,
+                                     exec_ctx=None) -> PipelineResponse:
+        """统一业务尾链（调整 1）：普通查询与点选恢复共用同一出口，
+        不绕过 _persist（LT.touch）与 _post_process（SceneJump/actions）。"""
+        if exec_ctx is None:
+            insight_result, exec_ctx = self._execute(
+                user_id, session_id, raw_query, rewrite_result, intent_result, resolution)
         else:
-            insight_result = self.customer_insight.execute(exec_ctx)
-
-        # ⑩ 写回
-        self._writeback(session_id, raw_query, rewrite_result, intent_result, insight_result)
-
+            # 点选恢复路径：exec_ctx 已构建且 customer_ids 已填，直接跑 Insight
+            insight_result = self._run_insight(exec_ctx, intent_result)
+        self._persist(user_id, session_id, raw_query, rewrite_result,
+                      intent_result, insight_result, resolution)
+        actions, menu = self._post_process(intent_result, insight_result,
+                                           resolution, state, raw_query)
+        # 状态推导：Insight 显式失败时如实上报（调整 11）
+        if insight_result.success:
+            interaction_state = InteractionState.NORMAL
+        elif insight_result.error_code == "ACCESS_DENIED":
+            interaction_state = InteractionState.ACCESS_DENIED
+        elif insight_result.error_code == "NO_DATA":
+            interaction_state = InteractionState.NOT_FOUND
+        else:
+            interaction_state = InteractionState.ERROR
         return PipelineResponse(
             answer_text=insight_result.answer_text,
-            action_menu=insight_result.action_menu,
-            recommend_questions=self._recommend(intent_result.intent_code, state),
+            interaction_state=interaction_state,
+            actions=actions,
+            action_menu=menu,
+            recommended_questions=self._recommend(intent_result.intent_code, state),
             debug_info=self._build_debug(state, rewrite_result, intent_result, exec_ctx),
         )
 
+    def _post_process(self, intent_result: IntentResult, insight_result: InsightResult,
+                      resolution, state: dict, query: str) -> tuple[list, dict]:
+        """响应后处理（P5 前恒空 actions + insight 的 action_menu；query = raw_query，调整 7）。"""
+        return [], insight_result.action_menu
+
+    def _persist(self, user_id: str, session_id: str, raw_query: str,
+                 rewrite_result: RewriteResult, intent_result: IntentResult,
+                 insight_result: InsightResult, resolution) -> None:
+        """写回（P4 起追加 LT touch）。"""
+        self._writeback(session_id, raw_query, rewrite_result, intent_result, insight_result,
+                        user_id=user_id)
+
     def _handle_chat(self, session_id: str, raw_query: str,
-                     rewrite_result: RewriteResult) -> PipelineResponse:
-        state = self.global_state.get(session_id)
+                     rewrite_result: RewriteResult,
+                     user_id: str = "U1001") -> PipelineResponse:
+        state = self.global_state.get(session_id, user_id)
         new_turn_id = state["current_turn_id"] + 1
 
         self.memory_store.save(session_id, new_turn_id, {
@@ -153,9 +261,9 @@ class Pipeline:
                 "intent_code": "chat",
             },
             "response_content": {"model_response_text": CHAT_FALLBACK},
-        })
+        }, user_id=user_id)
 
-        self._writeback_chat(session_id, raw_query, rewrite_result, new_turn_id)
+        self._writeback_chat(session_id, raw_query, rewrite_result, new_turn_id, user_id=user_id)
 
         return PipelineResponse(
             answer_text=CHAT_FALLBACK,
@@ -175,8 +283,9 @@ class Pipeline:
 
     def _handle_guidance(self, session_id: str, raw_query: str,
                          rewrite_result: RewriteResult,
-                         force_question: str | None = None) -> PipelineResponse:
-        state = self.global_state.get(session_id)
+                         force_question: str | None = None,
+                         user_id: str = "U1001") -> PipelineResponse:
+        state = self.global_state.get(session_id, user_id)
         guide_state = state.get("guide_state", {})
         current_round = guide_state.get("round", 0)
 
@@ -186,7 +295,7 @@ class Pipeline:
             self.global_state.update(session_id, {
                 "current_turn_id": new_turn_id,
                 "guide_state.status": "EXHAUSTED",
-            })
+            }, user_id=user_id)
             self.memory_store.save(session_id, new_turn_id, {
                 "query_info": {
                     "raw_query": raw_query,
@@ -194,7 +303,7 @@ class Pipeline:
                     "intent_code": "unclear",
                 },
                 "response_content": {"model_response_text": GUIDE_EXHAUSTED},
-            })
+            }, user_id=user_id)
             return PipelineResponse(
                 answer_text=GUIDE_EXHAUSTED,
                 debug_info={
@@ -236,7 +345,7 @@ class Pipeline:
                 "intent_code": "unclear",
             },
             "response_content": {"model_response_text": guide_question},
-        })
+        }, user_id=user_id)
 
         # ② 再更新 GlobalState
         new_supplements = list(guide_state.get("supplements", []))
@@ -244,7 +353,7 @@ class Pipeline:
             if name not in new_supplements:
                 new_supplements.append(name)
 
-        # 机构名同样只采信“出现在用户原话里”的，防 rewriter 幻觉补出机构名
+        # 机构名同样只采信"出现在用户原话里"的，防 rewriter 幻觉补出机构名
         #（与 _customer_grounded 的反幻觉思路一致）
         new_org_names = list(guide_state.get("org_names", []))
         for name in rewrite_result.org_names:
@@ -262,7 +371,7 @@ class Pipeline:
             }],
             "guide_state.supplements": new_supplements,
             "guide_state.org_names": new_org_names,
-        })
+        }, user_id=user_id)
 
         # ③ 返回澄清问题给用户
         return PipelineResponse(
@@ -290,8 +399,9 @@ class Pipeline:
 
     def _writeback(self, session_id: str, raw_query: str,
                    rewrite_result: RewriteResult, intent_result: IntentResult,
-                   insight_result: InsightResult) -> None:
-        state = self.global_state.get(session_id)
+                   insight_result: InsightResult,
+                   user_id: str = "U1001") -> None:
+        state = self.global_state.get(session_id, user_id)
         new_turn_id = state["current_turn_id"] + 1
 
         # MemoryStore
@@ -307,7 +417,7 @@ class Pipeline:
             },
             "raw_api_payloads": insight_result.raw_api_payloads,
             "metadata": {"model_version": self.llm.model},
-        })
+        }, user_id=user_id)
 
         # GlobalState
         recent = state.get("recent_turns", [])[-4:]
@@ -342,12 +452,13 @@ class Pipeline:
             },
             "recent_turns": recent,
             "answered_intents": answered,
-        })
-        self._reset_guide_state(session_id)
+        }, user_id=user_id)
+        self._reset_guide_state(session_id, user_id)
 
     def _writeback_chat(self, session_id: str, raw_query: str,
-                        rewrite_result: RewriteResult, new_turn_id: int) -> None:
-        state = self.global_state.get(session_id)
+                        rewrite_result: RewriteResult, new_turn_id: int,
+                        user_id: str = "U1001") -> None:
+        state = self.global_state.get(session_id, user_id)
         recent = state.get("recent_turns", [])[-4:]
         recent.append({
             "turn_id": new_turn_id,
@@ -365,7 +476,7 @@ class Pipeline:
                 "intent": "chat",
             },
             "recent_turns": recent,
-        })
+        }, user_id=user_id)
 
     @staticmethod
     def _cooperation_answer_target(raw_query: str, state: dict) -> str | None:
@@ -469,14 +580,14 @@ class Pipeline:
             return True
         return any(alias and alias in raw_query for alias in CUSTOMER_TO_ID)
 
-    def _reset_guide_state(self, session_id: str) -> None:
+    def _reset_guide_state(self, session_id: str, user_id: str = "U1001") -> None:
         self.global_state.update(session_id, {
             "guide_state.status": "IDLE",
             "guide_state.round": 0,
             "guide_state.history": [],
             "guide_state.supplements": [],
             "guide_state.org_names": [],
-        })
+        }, user_id=user_id)
 
     def _recommend(self, intent_code: str, state: dict) -> list[str]:
         answered = set(state.get("answered_intents", []))
