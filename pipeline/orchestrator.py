@@ -179,7 +179,9 @@ class Pipeline:
         if guide.get("supplements"):
             for sup in guide.get("supplements", []):
                 res = self.customer_resolver.resolve([sup], user_id)
-                if res and res[0].status in ("RESOLVED", "AMBIGUOUS"):
+                # 只认 RESOLVED：AMBIGUOUS 兜底不算 grounded（调整 6）——歧义 supplement
+                # 已并入 customer_slots 槽位，P2 进引导，P3 由 _route 引向点选。
+                if res and res[0].status == "RESOLVED":
                     return True
         return False
 
