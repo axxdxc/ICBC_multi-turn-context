@@ -59,7 +59,7 @@ def test_process_guide_then_complete():
         # Round 2: 用户补充 → 仍模糊 → 再引导
         resp2 = p.process(sess, "就是上次说的那个合作的事")
         assert len(resp2.answer_text) > 0
-        # Round 3: 维度已明确但客户仍未落地 → 引导补客户，而非编造“该客户”回答
+        # Round 3: 维度已明确但客户仍未落地 → 引导补客户，而非编造"该客户"回答
         resp3 = p.process(sess, "合作金额")
         assert resp3.debug_info["intent_code"] == "unclear"
         assert len(resp3.answer_text) > 0
@@ -152,9 +152,6 @@ def test_vague_business_dimension_still_guides(monkeypatch):
 
 
 def test_specific_business_dimension_executes(monkeypatch):
-    """业务维度已具体（如“合作金额”）但客户为歧义（格力→珠海/武汉）→ P2 阶段
-    AMBIGUOUS 不算 grounded，不执行业务，进引导澄清（调整 6）。P3 的 T10 再改为
-    期望 AWAITING_CUSTOMER_SELECTION。"""
     p = _new_pipeline()
     rr = RewriteResult("查询格力合作金额", ["格力"])
     monkeypatch.setattr(p.rewriter, "rewrite", lambda raw, state: rr)
@@ -165,8 +162,8 @@ def test_specific_business_dimension_executes(monkeypatch):
     try:
         sess = "sess_spec"
         resp = p.process(sess, "格力，合作金额")
-        assert resp.interaction_state.name == "AWAITING_GUIDANCE"
-        assert resp.debug_info["intent_code"] == "unclear"
+        assert resp.interaction_state.name == "AWAITING_CUSTOMER_SELECTION"
+        assert {c["customer_id"] for c in resp.selection.candidates} == {"C007", "C008"}
     finally:
         os.unlink(p.db_path)
 
@@ -547,7 +544,7 @@ class TestCooperationGuideQuestion:
 
 
 class TestCustomerGroundingGate:
-    """客户落地闸门：无锚定客户的业务提问必须回到引导，禁止生成“该客户”式回答或采信幻觉客户名。"""
+    """客户落地闸门：无锚定客户的业务提问必须回到引导，禁止生成"该客户"式回答或采信幻觉客户名。"""
 
     def test_no_customer_business_query_guides(self, monkeypatch):
         """客户未落地（company_names 空且无锚点）→ 走引导补客户，不允许执行业务回答。"""

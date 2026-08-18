@@ -1,5 +1,7 @@
+from dataclasses import asdict
 from config import SESSION_TTL_HOURS, MAX_GUIDE_ROUNDS
 from data.mock_data import CUSTOMER_TO_ID, COOP_ITEMS
+from data.customer_registry import ENTITIES
 from utils.schemas import (
     RewriteResult, IntentResult, ExecutionContext, InsightResult, PipelineResponse,
     InteractionState, CustomerSlot, ResolutionResult,
@@ -13,6 +15,7 @@ from pipeline.guide_agent import GuideAgent
 from pipeline.context_bridge import ContextBridge
 from pipeline.customer_insight import CustomerInsight
 from pipeline.customer_resolver import CustomerResolver
+from pipeline.customer_selector import CustomerSelector
 
 
 CHAT_FALLBACK = "很抱歉无法回答您，请您询问和业务相关的问题。"
@@ -42,6 +45,7 @@ class Pipeline:
         self.context_bridge = ContextBridge(self.memory_store, self.global_state)
         self.customer_insight = CustomerInsight(self.llm)
         self.customer_resolver = CustomerResolver()
+        self.customer_selector = CustomerSelector()
 
     def cleanup_expired_sessions(self, max_age_hours: int = SESSION_TTL_HOURS) -> None:
         """惰性清理过期会话及其残留记忆。"""
@@ -56,7 +60,7 @@ class Pipeline:
         # ② 读全局状态（按 user 隔离）
         state = self._load_context(user_id, session_id)
 
-        # ②.5 待定选择门（P3 前恒 None）
+        # ②.5 待定选择门：有挂起的点选会话时，先解析本轮输入（选候选/新问题/换客户/追问）
         early = self._pending_interaction(user_id, session_id, raw_query, selection)
         if early is not None:
             return early
@@ -90,8 +94,150 @@ class Pipeline:
 
     def _pending_interaction(self, user_id: str, session_id: str, raw_query: str,
                              selection) -> PipelineResponse | None:
-        """待定选择门（P3 前恒 None）。"""
-        return None
+        """待定选择门：有挂起的 pending_selection 时优先处理本轮输入。
+
+        按钮直达（selection 携带已选 customer_id）或文本命中候选 → 恢复执行；
+        输入含新业务维度词 / 换成另一个已解析客户 → 放弃点选走完整 Pipeline；
+        其余模糊输入 → 保留 pending，重新追问候选。
+        """
+        state = self.global_state.get(session_id, user_id)
+        pending = state.get("pending_selection")
+        if pending is None:
+            return None
+        sel = self.customer_selector
+        # 1) 按钮直达（selection 携带已选 customer_id）或文本命中候选
+        target = selection if (selection and any(
+            c["customer_id"] == selection for c in pending["candidates"])) else None
+        if target is None:
+            target = sel.parse_selection_answer(raw_query, pending["candidates"])
+        if target:
+            return self._resume_from_selection(user_id, session_id, pending, target)
+        # 2) 新问题判定：输入含业务维度词 → 放弃点选，走完整 Pipeline
+        if (self.intent_recognizer.has_specific_business_dimension(raw_query, [])
+                or self.intent_recognizer.detect_multi_intents(raw_query)):
+            self.global_state.update(session_id, {"pending_selection": None}, user_id=user_id)
+            return None
+        # 3) 换成查询另一个已解析客户（如"换比亚迪看看"）→ 放弃点选
+        #    （调整 3：用 mention 级整句解析，避免整句无命中被误判为已解析客户）
+        res = self.customer_resolver.resolve_query_text(raw_query, user_id)
+        if res and res[0].status == "RESOLVED":
+            self.global_state.update(session_id, {"pending_selection": None}, user_id=user_id)
+            return None
+        # 4) 模糊 → 保留 pending，追问
+        return PipelineResponse(
+            interaction_state=InteractionState.AWAITING_CUSTOMER_SELECTION,
+            answer_text="请选择上面的候选客户，或直接输入新的查询问题。",
+            selection=sel.open_selection(pending["target_slot_id"], pending["candidates"],
+                                         pending["original_query"], pending["rewritten_query"],
+                                         pending["intent_code"], pending["intent_codes"]),
+            debug_info={"intent_code": "selection"},
+        )
+
+    def _open_selection(self, user_id: str, session_id: str, raw_query: str,
+                        rewrite_result: RewriteResult, results,
+                        intent_result: IntentResult) -> PipelineResponse:
+        """打开点选（AWAITING_CUSTOMER_SELECTION）：目标 AMBIGUOUS 槽位展示候选，
+        并存 pending_selection（含已 RESOLVED 槽位快照，顺序消歧防重解析丢失）。"""
+        target = next(r for r in results if r.status == "AMBIGUOUS")
+        sel = self.customer_selector
+        candidates = sel.rank_candidates(target.candidates, user_id)      # T13 注入 LT
+        prompt = sel.open_selection(target.slot_id, candidates, raw_query,
+                                    rewrite_result.restructured_query,
+                                    intent_result.intent_code,
+                                    intent_result.intent_codes or [intent_result.intent_code])
+        names = [n for n in rewrite_result.company_names if n and n in raw_query]
+        # 调整 2：把当前已 RESOLVED 的槽位快照存入 pending，顺序消歧时防重解析丢失
+        state = self.global_state.get(session_id, user_id)
+        resolved_slots = [
+            {"slot_id": s.get("slot_id"), "customer_id": s.get("customer_id"),
+             "customer_name": s.get("customer_name")}
+            for s in (state.get("customer_slots") or [])
+            if s.get("status") == "RESOLVED" and s.get("customer_id")
+        ]
+        pending = sel.build_pending(target.slot_id, candidates, raw_query,
+                                    rewrite_result.restructured_query,
+                                    intent_result.intent_code,
+                                    intent_result.intent_codes or [intent_result.intent_code],
+                                    customer_names=names or [raw_query],
+                                    resolved_slots=resolved_slots)
+        # global_state 是 JSON 落库，pending 需转成 dict 再存
+        self.global_state.update(session_id, {"pending_selection": asdict(pending)}, user_id=user_id)
+        return PipelineResponse(
+            interaction_state=InteractionState.AWAITING_CUSTOMER_SELECTION,
+            answer_text=prompt.message,
+            selection=prompt,
+            debug_info={"intent_code": intent_result.intent_code,
+                        "turn_id": state["current_turn_id"],
+                        "customer_slots": state.get("customer_slots")},
+        )
+
+    def _resume_from_selection(self, user_id: str, session_id: str, pending: dict,
+                               target_cid: str) -> PipelineResponse:
+        """恢复执行（不走 Rewriter/IntentRecognizer）：确定性重解析补齐槽位 →
+        合并已确认槽位快照并强制目标槽位为已选实体 → 仍有 AMBIGUOUS 则顺序消歧
+        继续点选 → 全部 RESOLVED 才经 _complete_business_execution 执行（调整 1/2）。"""
+        state = self.global_state.get(session_id, user_id)
+        sel = self.customer_selector
+        # ① 确定性重解析 pending.customer_names 补齐槽位（不过 rewriter/intent）
+        results = self.customer_resolver.resolve(pending["customer_names"], user_id)
+        # ② 合并已确认槽位（调整 2）：先应用 resolved_slots 快照，再强制本轮目标槽位
+        resolved_map = {s["slot_id"]: s for s in pending.get("resolved_slots", [])}
+        for r in results:
+            if r.slot_id in resolved_map:
+                prev = resolved_map[r.slot_id]
+                r.status, r.customer_id, r.customer_name = "RESOLVED", prev["customer_id"], prev["customer_name"]
+            if r.slot_id == pending["target_slot_id"]:
+                r.status, r.customer_id, r.customer_name = "RESOLVED", target_cid, ENTITIES[target_cid].name
+        slots = [CustomerSlot(slot_id=r.slot_id, status=r.status, customer_id=r.customer_id,
+                              customer_name=r.customer_name, source="selection") for r in results]
+        # ③ 检查下一个 AMBIGUOUS slot → 有则继续点选（顺序消歧）
+        next_r = next((r for r in results if r.status == "AMBIGUOUS"), None)
+        if next_r:
+            next_prompt = sel.open_selection(next_r.slot_id, next_r.candidates,
+                                             pending["original_query"], pending["rewritten_query"],
+                                             pending["intent_code"], pending["intent_codes"])
+            pending["target_slot_id"] = next_r.slot_id
+            pending["candidates"] = next_r.candidates
+            pending["resolved_slots"] = [
+                {"slot_id": s.slot_id, "customer_id": s.customer_id, "customer_name": s.customer_name}
+                for s in slots if s.status == "RESOLVED" and s.customer_id
+            ]
+            # global_state 是 JSON 落库，slots 需转 dict（与 _customer_resolution 存储格式一致）
+            slots_dicts = [
+                {"slot_id": s.slot_id, "status": s.status, "customer_id": s.customer_id,
+                 "customer_name": s.customer_name, "source": s.source}
+                for s in slots
+            ]
+            self.global_state.update(session_id, {"pending_selection": pending,
+                                                  "customer_slots": slots_dicts},
+                                     user_id=user_id)
+            return PipelineResponse(
+                interaction_state=InteractionState.AWAITING_CUSTOMER_SELECTION,
+                answer_text=next_prompt.message,
+                selection=next_prompt,
+                debug_info={"intent_code": pending["intent_code"],
+                            "turn_id": state["current_turn_id"]},
+            )
+        # ④ 全部 RESOLVED → 走统一业务尾链（调整 1：_execute → _persist → _post_process）
+        slots_dicts = [
+            {"slot_id": s.slot_id, "status": s.status, "customer_id": s.customer_id,
+             "customer_name": s.customer_name, "source": s.source}
+            for s in slots
+        ]
+        self.global_state.update(session_id, {"pending_selection": None, "customer_slots": slots_dicts},
+                                 user_id=user_id)
+        intent_result = IntentResult(pending["intent_code"], 0.9, pending["intent_codes"])
+        resolved_names = [r.customer_name for r in results if r.status == "RESOLVED"]
+        rr = RewriteResult(pending["rewritten_query"], resolved_names)
+        exec_ctx = self.context_bridge.build_context(rewrite_result=rr,
+                                                     raw_query=pending["original_query"],
+                                                     session_id=session_id, intent_result=intent_result,
+                                                     user_id=user_id)
+        exec_ctx.user_id = user_id
+        exec_ctx.customer_ids = [r.customer_id for r in results if r.status == "RESOLVED"]
+        return self._complete_business_execution(
+            user_id, session_id, pending["original_query"], rr, intent_result,
+            (slots, results), state, exec_ctx=exec_ctx)
 
     def _nlu(self, raw_query: str, state: dict, session_id: str,
              user_id: str = "U1001") -> tuple[RewriteResult, IntentResult]:
@@ -236,11 +382,14 @@ class Pipeline:
                 return (self._handle_guidance(
                     session_id, raw_query, rewrite_result,
                     force_question=coop_guide_question, user_id=user_id), intent_result)
-        elif not self.intent_recognizer.has_specific_business_dimension(
-            rewrite_result.restructured_query,
-            state.get("guide_state", {}).get("supplements", []),
-        ):
+        elif (intent_result.intent_code != "customer_insight.compare"
+              and not self.intent_recognizer.has_specific_business_dimension(
+                  rewrite_result.restructured_query,
+                  state.get("guide_state", {}).get("supplements", []),
+              )):
             # 业务意图但业务维度仍泛化(如仅"合作"未说明具体事项)→ 继续引导
+            # （compare 例外：比较本身就是具体诉求，无词表维度词也交给 AMBIGUOUS 点选，
+            #   不再做维度引导）
             if coop_target in ("overview", "detail"):
                 intent_result = self._cooperation_intent()
             elif coop_target == "need_customer":
@@ -253,6 +402,11 @@ class Pipeline:
                     force_question=coop_guide_question, user_id=user_id), intent_result)
 
         # ── 正常业务 ──
+        # AMBIGUOUS 槽位 + 维度已具体（维度模糊的 AMBIGUOUS 已在引导分支拦截）→ 打开点选
+        ambiguous = next((r for r in results if r.status == "AMBIGUOUS"), None)
+        if ambiguous:
+            return (self._open_selection(user_id, session_id, raw_query, rewrite_result,
+                                         results, intent_result), intent_result)
         # 闸门：业务回答必须锚定到具体客户。客户未落地（本句未点名、上轮未锚定、
         # 歧义未消解）时一律回到引导补客户，禁止生成"该客户"式代指回答或采信
         # 模型幻觉补出的客户名。AMBIGUOUS 不算 grounded（调整 6，P2 进引导澄清）。
