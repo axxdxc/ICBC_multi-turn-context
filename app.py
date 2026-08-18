@@ -133,7 +133,7 @@ with col_left:
 with col_right:
     st.subheader("调试面板")
 
-    tab1, tab2, tab3 = st.tabs(["全局状态", "记忆模块", "处理历史"])
+    tab1, tab2, tab3, tab4 = st.tabs(["全局状态", "记忆模块", "处理历史", "长期记忆"])
 
     with tab1:
         try:
@@ -166,6 +166,10 @@ with col_right:
         for i, d in enumerate(reversed(st.session_state.debug_history)):
             with st.expander(f"第 {len(st.session_state.debug_history) - i} 轮: {d.get('intent_code', 'N/A')}"):
                 st.json(d)
+
+    with tab4:
+        lt = pipeline.long_term_memory.get_profile(st.session_state.sim_user) or {}
+        st.json(lt)
 
 # ── 侧边栏: 会话管理 ──
 # P1: 用户切换时清空对话历史（selectbox 的 key="sim_user" 确保每次 rerun 读取最新值）

@@ -1,5 +1,5 @@
 from dataclasses import asdict
-from config import SESSION_TTL_HOURS, MAX_GUIDE_ROUNDS
+from config import DB_PATH, SESSION_TTL_HOURS, MAX_GUIDE_ROUNDS
 from data.mock_data import CUSTOMER_TO_ID, COOP_ITEMS
 from data.customer_registry import ENTITIES
 from utils.schemas import (
@@ -16,6 +16,7 @@ from pipeline.context_bridge import ContextBridge
 from pipeline.customer_insight import CustomerInsight
 from pipeline.customer_resolver import CustomerResolver
 from pipeline.customer_selector import CustomerSelector
+from storage.long_term_memory import LongTermMemory
 
 
 CHAT_FALLBACK = "很抱歉无法回答您，请您询问和业务相关的问题。"
@@ -46,6 +47,7 @@ class Pipeline:
         self.customer_insight = CustomerInsight(self.llm)
         self.customer_resolver = CustomerResolver()
         self.customer_selector = CustomerSelector()
+        self.long_term_memory = LongTermMemory(db_path or DB_PATH)
 
     def cleanup_expired_sessions(self, max_age_hours: int = SESSION_TTL_HOURS) -> None:
         """惰性清理过期会话及其残留记忆。"""
@@ -140,7 +142,7 @@ class Pipeline:
         并存 pending_selection（含已 RESOLVED 槽位快照，顺序消歧防重解析丢失）。"""
         target = next(r for r in results if r.status == "AMBIGUOUS")
         sel = self.customer_selector
-        candidates = sel.rank_candidates(target.candidates, user_id)      # T13 注入 LT
+        candidates = sel.rank_candidates(target.candidates, user_id, self.long_term_memory)
         prompt = sel.open_selection(target.slot_id, candidates, raw_query,
                                     rewrite_result.restructured_query,
                                     intent_result.intent_code,
@@ -481,6 +483,13 @@ class Pipeline:
         """写回（P4 起追加 LT touch）。"""
         self._writeback(session_id, raw_query, rewrite_result, intent_result, insight_result,
                         user_id=user_id)
+        # 成功执行后追加 LT touch（调整 11：以 insight_result.success 为写入条件）
+        slots, _ = resolution
+        resolved_ids = [s.customer_id for s in slots if s.status == "RESOLVED" and s.customer_id]
+        if (resolved_ids and intent_result.intent_code not in ("chat", "unclear", "access_denied")
+                and insight_result.success):
+            self.long_term_memory.touch(user_id, resolved_ids,
+                                        intent_result.intent_codes or [intent_result.intent_code])
 
     def _handle_chat(self, session_id: str, raw_query: str,
                      rewrite_result: RewriteResult,

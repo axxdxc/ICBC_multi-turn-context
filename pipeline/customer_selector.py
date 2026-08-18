@@ -29,9 +29,14 @@ class CustomerSelector:
             resolved_slots=list(resolved_slots or []),
         )
 
-    def rank_candidates(self, candidates, user_id) -> list[dict]:
-        """候选排序：名称匹配优先（此处为候选表序），LT 弱排序由 P4 注入。"""
-        return list(candidates)
+    def rank_candidates(self, candidates, user_id, lt=None) -> list[dict]:
+        """名称匹配优先（候选表序），LT 作弱排序：常看实体置前。"""
+        if not lt:
+            return list(candidates)
+        ids = [c["customer_id"] for c in candidates]
+        order = lt.rank_candidates(user_id, ids)
+        pos = {cid: i for i, cid in enumerate(order)}
+        return sorted(candidates, key=lambda c: pos.get(c["customer_id"], len(candidates)))
 
     def parse_selection_answer(self, text: str, candidates) -> str | None:
         """解析选择答案 → customer_id；非选择答案返回 None。
