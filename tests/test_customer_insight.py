@@ -1,4 +1,5 @@
 from pipeline.customer_insight import CustomerInsight
+from data.mock_data import COOP_ITEMS
 from utils.schemas import ExecutionContext
 
 
@@ -54,7 +55,7 @@ def test_cooperation_mock_overview_mode():
         intent_code="customer_insight.cooperation",
         target_customers=["华为"],
     )
-    mock = ci._cooperation_mock(ctx)
+    mock = ci._cooperation_mock(ctx, "C001", COOP_ITEMS)
     assert "各项合作概览" in mock            # 概览模式标记
     assert "票据贴现" in mock["各项合作概览"]
     assert "cooperation_item" not in mock
@@ -69,7 +70,7 @@ def test_cooperation_mock_detail_mode():
         intent_code="customer_insight.cooperation",
         target_customers=["华为"],
     )
-    mock = ci._cooperation_mock(ctx)
+    mock = ci._cooperation_mock(ctx, "C001", COOP_ITEMS)
     assert mock["cooperation_item"] == "票据贴现"
     assert "合作规模" in mock                # 单项明细字段
     assert "各项合作概览" not in mock
@@ -84,7 +85,7 @@ def test_cooperation_mock_detail_wins_over_all():
         intent_code="customer_insight.cooperation",
         target_customers=["华为"],
     )
-    mock = ci._cooperation_mock(ctx)
+    mock = ci._cooperation_mock(ctx, "C001", COOP_ITEMS)
     assert mock["cooperation_item"] == "票据贴现"
 
 
@@ -97,7 +98,7 @@ def test_cooperation_mock_reads_raw_when_rewriter_drops_item():
         intent_code="customer_insight.cooperation",
         target_customers=["华为"],
     )
-    mock = ci._cooperation_mock(ctx)
+    mock = ci._cooperation_mock(ctx, "C001", COOP_ITEMS)
     assert mock["cooperation_item"] == "代发工资"
 
 
