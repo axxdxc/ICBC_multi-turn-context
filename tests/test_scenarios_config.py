@@ -5,7 +5,7 @@ from scenarios import SCENARIOS
 
 
 def test_selection_scenario_configured():
-    assert SCENARIOS["S14 客户点选"] == ["格力，合作金额", "A"]
+    assert SCENARIOS["S14 客户点选"] == ["格力，合作金额"]
     assert SCENARIOS["S15 权限拒绝"] == ["中车的存款"]
 
 

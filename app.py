@@ -200,12 +200,21 @@ with st.sidebar:
     # 场景快速测试
     st.header("场景快速测试")
     for label, queries in SCENARIOS.items():
-        st.session_state.pending_resp = None
         if st.button(label):
+            st.session_state.pending_resp = None
             for q in queries:
                 st.session_state.messages.append({"role": "user", "content": q})
                 response = pipeline.process(session_id, q,
                                             user_id=st.session_state.sim_user)
+                # 遇到点选状态时停下，让前端渲染按钮，不再继续下一轮
+                if response.interaction_state == InteractionState.AWAITING_CUSTOMER_SELECTION:
+                    st.session_state.pending_resp = response
+                    st.session_state.messages.append({
+                        "role": "assistant",
+                        "content": response.answer_text,
+                        "debug": {"intent_code": "selection"},
+                    })
+                    break
                 debug_info = response.debug_info
                 st.session_state.debug_history.append(debug_info)
                 st.session_state.messages.append({
