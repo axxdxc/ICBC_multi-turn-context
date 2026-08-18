@@ -48,14 +48,16 @@ def _render_selection(response):
                      disabled=disabled):
             st.session_state.processing = True
             st.session_state.messages.append({"role": "user", "content": name})
-            resp = pipeline.process(st.session_state.session_id, name,
-                                    user_id=st.session_state.sim_user,
-                                    selection=c["customer_id"])
+            try:
+                resp = pipeline.process(st.session_state.session_id, name,
+                                        user_id=st.session_state.sim_user,
+                                        selection=c["customer_id"])
+            finally:
+                st.session_state.processing = False
             st.session_state.pending_resp = (
                 resp if resp.interaction_state == InteractionState.AWAITING_CUSTOMER_SELECTION
                 else None)
             st.session_state.messages.append({"role": "assistant", "content": resp.answer_text})
-            st.session_state.processing = False
             st.rerun()
 
 
@@ -194,6 +196,7 @@ with st.sidebar:
     # 场景快速测试
     st.header("场景快速测试")
     for label, queries in SCENARIOS.items():
+        st.session_state.pending_resp = None
         if st.button(label):
             for q in queries:
                 st.session_state.messages.append({"role": "user", "content": q})
