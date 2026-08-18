@@ -16,21 +16,4 @@
 4. **合作维度渲染（cooperation）**：按数据形态区分渲染方式：
    - 若 mock_data 含"各项合作概览"键（概览模式）：先对每项合作各给一行摘要（合作起始年份、规模/覆盖、综合贡献度等），再给出整体研判（合作起始年份、近一年交易笔数、结算金额、综合贡献度）；
    - 若 mock_data 含"cooperation_item"键（单项详情模式）：详细展开该项合作的所有指标（合作起始年份、规模/覆盖、交易笔数、结算金额、贡献度等），并给出专业研判。
-5. 回答末尾生成一个 action_menu JSON（固定格式，见下方）。
-
-## Action Menu 格式
-回答末尾必须附带一行：
-
-ACTION_MENU: {{"enable_jump": true, "menu_title": "前往客户洞察详情页", "target_url": "system://customer_detail?id={customer_id}&tab={tab}"}}
-
-其中 {tab} 根据 intent_code 映射：
-- basic_info → overview
-- deposit → deposit
-- loan → loan
-- credit → credit
-- risk → risk
-- cooperation → cooperation
-- compare → compare
-
-## Output
-自然语言文本 + 最后一行 ACTION_MENU JSON。
+5. 回答末尾简洁收束，用自然语言给出研判结论，不含结构化 Action Menu。

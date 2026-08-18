@@ -58,20 +58,12 @@ class CustomerInsight:
         # 4. LLM 生成
         response_text = self.llm.call(prompt)
 
-        # 5. 解析 ACTION_MENU
-        action_menu = {}
+        # 5. Action Menu 由 SceneJump 接管（T15），CustomerInsight 不再解析
         answer_text = response_text
-        if "ACTION_MENU:" in response_text:
-            parts = response_text.split("ACTION_MENU:", 1)
-            answer_text = parts[0].strip()
-            try:
-                action_menu = json.loads(parts[1].strip())
-            except json.JSONDecodeError:
-                pass
 
         return InsightResult(
             answer_text=answer_text,
-            action_menu=action_menu,
+            action_menu={},
             raw_api_payloads=mock_data,
         )
 
@@ -108,19 +100,12 @@ class CustomerInsight:
 
         response_text = self.llm.call(prompt)
 
-        action_menu = {}
+        # Action Menu 由 SceneJump 接管（T15）
         answer_text = response_text
-        if "ACTION_MENU:" in response_text:
-            parts = response_text.split("ACTION_MENU:", 1)
-            answer_text = parts[0].strip()
-            try:
-                action_menu = json.loads(parts[1].strip())
-            except json.JSONDecodeError:
-                pass
 
         return InsightResult(
             answer_text=answer_text,
-            action_menu=action_menu,
+            action_menu={},
             raw_api_payloads={"intent_codes": codes},
         )
 

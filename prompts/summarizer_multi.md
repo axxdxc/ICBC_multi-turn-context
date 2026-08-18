@@ -13,12 +13,4 @@
 1. **必须覆盖全部列出的业务维度**，每个维度单独一个小节，节标题用该维度名称，顺序与输入一致。
 2. 基于各维度业务数据生成自然语言回答，用专业但易懂的语言，不要遗漏任何维度。
 3. 回答结构：先概述查询结果，再逐维度展开关键指标，最后给出简要研判。
-4. 回答末尾生成一个 action_menu JSON（格式见下方，tab 用第一个维度）。
-
-## Action Menu 格式
-回答末尾必须附带一行：
-
-ACTION_MENU: {{"enable_jump": true, "menu_title": "前往客户洞察详情页", "target_url": "system://customer_detail?id={customer_id}&tab={primary_tab}"}}
-
-## Output
-自然语言文本 + 最后一行 ACTION_MENU JSON。
+4. 回答末尾简洁收束，用自然语言给出研判结论，不含结构化 Action Menu。

@@ -14,7 +14,7 @@ def test_execute_deposit():
     result = ci.execute(ctx)
     assert len(result.answer_text) > 0
     assert "85.6亿" in result.answer_text or "存款" in result.answer_text
-    assert "customer_detail" in str(result.action_menu)
+    assert result.action_menu == {}
 
 
 def test_execute_with_history():
@@ -116,9 +116,7 @@ class _CaptureLLM:
 
 def test_execute_multi_covers_all_intents():
     fake = _CaptureLLM(
-        "华为存款和贷款都查好了。\n"
-        'ACTION_MENU: {"enable_jump": true, "menu_title": "前往客户洞察详情页", '
-        '"target_url": "system://customer_detail?id=C001&tab=deposit"}'
+        "华为存款和贷款都查好了。"
     )
     ci = CustomerInsight(llm_client=fake)
     ctx = ExecutionContext(
@@ -135,7 +133,7 @@ def test_execute_multi_covers_all_intents():
     assert "贷款情况" in fake.last_prompt
     assert "85.6亿" in fake.last_prompt      # deposit 数据
     assert "152亿" in fake.last_prompt       # loan 数据
-    assert result.action_menu.get("enable_jump") is True
+    assert result.action_menu == {}
 
 
 def test_execute_multi_four_intents_not_truncated():

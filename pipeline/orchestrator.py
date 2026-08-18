@@ -17,6 +17,7 @@ from pipeline.customer_insight import CustomerInsight
 from pipeline.customer_resolver import CustomerResolver
 from pipeline.customer_selector import CustomerSelector
 from storage.long_term_memory import LongTermMemory
+from pipeline.scene_jump import SceneJump, LegacyActionMenuAdapter
 
 
 CHAT_FALLBACK = "很抱歉无法回答您，请您询问和业务相关的问题。"
@@ -48,6 +49,7 @@ class Pipeline:
         self.customer_resolver = CustomerResolver()
         self.customer_selector = CustomerSelector()
         self.long_term_memory = LongTermMemory(db_path or DB_PATH)
+        self.scene_jump = SceneJump()
 
     def cleanup_expired_sessions(self, max_age_hours: int = SESSION_TTL_HOURS) -> None:
         """惰性清理过期会话及其残留记忆。"""
@@ -474,8 +476,13 @@ class Pipeline:
 
     def _post_process(self, intent_result: IntentResult, insight_result: InsightResult,
                       resolution, state: dict, query: str) -> tuple[list, dict]:
-        """响应后处理（P5 前恒空 actions + insight 的 action_menu；query = raw_query，调整 7）。"""
-        return [], insight_result.action_menu
+        """响应后处理：SceneJump 构建结构化 actions，LegacyAdapter 转旧 action_menu。"""
+        slots, _ = resolution
+        primary = intent_result.intent_code
+        cids = [s.customer_id for s in slots if s.status == "RESOLVED" and s.customer_id]
+        actions = self.scene_jump.build_actions(intent_result.intent_codes or [primary], cids, query)
+        menu = LegacyActionMenuAdapter.to_action_menu(actions[0]) if actions else {}
+        return actions, menu
 
     def _persist(self, user_id: str, session_id: str, raw_query: str,
                  rewrite_result: RewriteResult, intent_result: IntentResult,
