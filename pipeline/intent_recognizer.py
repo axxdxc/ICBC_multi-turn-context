@@ -43,7 +43,7 @@ class IntentRecognizer:
                 return IntentResult(intent_code=code, confidence=0.95)
 
         prompt = self._build_prompt(rewritten_query)
-        response_text = self.llm.call(prompt, response_format="json_object")
+        response_text, _ = self.llm.call(prompt, response_format="json_object")
         result = self._parse_response(response_text)
 
         # 确定性多意图增强：LLM 对"华为的存款和贷款"只报第一个意图（deposit），

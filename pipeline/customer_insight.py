@@ -76,7 +76,7 @@ class CustomerInsight:
         )
 
         # 4. LLM 生成
-        response_text = self.llm.call(prompt)
+        response_text, _ = self.llm.call(prompt)
 
         # 5. Action Menu 由 SceneJump 接管（T15），CustomerInsight 不再解析
         answer_text = response_text
@@ -138,7 +138,7 @@ class CustomerInsight:
             primary_tab=self.TAB_MAP.get(codes[0], "overview"),
         )
 
-        response_text = self.llm.call(prompt)
+        response_text, _ = self.llm.call(prompt)
 
         # Action Menu 由 SceneJump 接管（T15）
         answer_text = response_text

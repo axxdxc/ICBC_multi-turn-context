@@ -37,7 +37,7 @@ class GuideAgent:
             history=json.dumps(guide_state.get("history", []), ensure_ascii=False, indent=2),
         )
         try:
-            answer = self.llm.call(prompt)
+            answer, _ = self.llm.call(prompt)
         except Exception:
             return "请问您可以提供更详细的信息吗？比如客户名称或您想了解的业务维度。"
         # 运行时兜底：模型仍违反“代指铁律”时，用安全问句替换，不让逃逸输出出门

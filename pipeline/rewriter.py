@@ -14,7 +14,7 @@ class Rewriter:
     def rewrite(self, raw_query: str, global_state: dict) -> RewriteResult:
         history = self._build_history(global_state)
         prompt = self._build_prompt(history, raw_query)
-        response_text = self.llm.call(prompt, response_format="json_object")
+        response_text, _ = self.llm.call(prompt, response_format="json_object")
         return self._parse_response(response_text, raw_query)
 
     def _build_history(self, state: dict) -> list[dict]:
