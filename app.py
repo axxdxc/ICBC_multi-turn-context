@@ -4,6 +4,7 @@ from pipeline.orchestrator import Pipeline
 from scenarios import SCENARIOS
 from utils.session_id import new_session_id
 from utils.schemas import InteractionState
+from metrics.metrics_dashboard import render_dashboard
 
 st.set_page_config(page_title="多轮上下文 Demo", layout="wide")
 
@@ -61,115 +62,123 @@ def _render_selection(response):
             st.rerun()
 
 
-# ── Layout ──
-col_left, col_right = st.columns([3, 2])
+# ── 页面路由 ──
+if st.session_state.page == "指标看板":
+    # 全屏渲染指标看板
+    render_dashboard(st.session_state.session_id, pipeline.metrics_store)
+else:
+    # ── 对话界面 ──
+    col_left, col_right = st.columns([3, 2])
 
-with col_left:
-    st.subheader("对话窗口")
+    with col_left:
+        st.subheader("对话窗口")
 
-    # 渲染历史消息
-    for msg in st.session_state.messages:
-        with st.chat_message(msg["role"]):
-            st.markdown(msg["content"])
-            if msg.get("debug"):
-                with st.expander("调试详情", expanded=False):
-                    st.json(msg["debug"])
+        # 渲染历史消息
+        for msg in st.session_state.messages:
+            with st.chat_message(msg["role"]):
+                st.markdown(msg["content"])
+                if msg.get("debug"):
+                    with st.expander("调试详情", expanded=False):
+                        st.json(msg["debug"])
 
-    # P0: 待点选按钮渲染（在输入框上方，有 pending_resp 时显示）
-    if st.session_state.pending_resp:
-        _render_selection(st.session_state.pending_resp)
+        # P0: 待点选按钮渲染（在输入框上方，有 pending_resp 时显示）
+        if st.session_state.pending_resp:
+            _render_selection(st.session_state.pending_resp)
 
-    # 输入框
-    if user_input := st.chat_input("请输入您的问题..."):
-        st.session_state.processing = True
-        st.session_state.messages.append({"role": "user", "content": user_input})
+        # 输入框
+        if user_input := st.chat_input("请输入您的问题..."):
+            st.session_state.processing = True
+            st.session_state.messages.append({"role": "user", "content": user_input})
 
-        # 调用 Pipeline（P1: 传 user_id）
-        response = pipeline.process(session_id, user_input,
-                                    user_id=st.session_state.sim_user)
+            # 调用 Pipeline（P1: 传 user_id）
+            response = pipeline.process(session_id, user_input,
+                                        user_id=st.session_state.sim_user)
 
-        # 调试信息
-        debug_info = response.debug_info
-        st.session_state.debug_history.append(debug_info)
+            # 调试信息
+            debug_info = response.debug_info
+            st.session_state.debug_history.append(debug_info)
 
-        st.session_state.messages.append({
-            "role": "assistant",
-            "content": response.answer_text,
-            "debug": {
-                "rewritten_query": debug_info.get("rewritten_query"),
-                "company_names": debug_info.get("company_names"),
-                "intent_code": debug_info.get("intent_code"),
-                "intent_codes": debug_info.get("intent_codes"),
-                "confidence": debug_info.get("confidence"),
-                "need_history": debug_info.get("need_history_response"),
-                "referenced_turn": debug_info.get("referenced_turn_id"),
-                "history_text_snippet": (
-                    debug_info.get("history_text", "")[:200] + "..."
-                    if debug_info.get("history_text")
-                    else None
-                ),
-                "action_menu": response.action_menu,
-                "recommend_questions": response.recommend_questions,
-            },
-        })
-
-        # P0: 缓存待点选响应，其余状态清除
-        st.session_state.pending_resp = (
-            response if response.interaction_state == InteractionState.AWAITING_CUSTOMER_SELECTION
-            else None)
-
-        # 推荐问题
-        if response.recommend_questions and response.interaction_state != InteractionState.AWAITING_CUSTOMER_SELECTION:
             st.session_state.messages.append({
                 "role": "assistant",
-                "content": "💡 " + " | ".join(
-                    f"*{q}*" for q in response.recommend_questions
-                ),
+                "content": response.answer_text,
+                "debug": {
+                    "rewritten_query": debug_info.get("rewritten_query"),
+                    "company_names": debug_info.get("company_names"),
+                    "intent_code": debug_info.get("intent_code"),
+                    "intent_codes": debug_info.get("intent_codes"),
+                    "confidence": debug_info.get("confidence"),
+                    "need_history": debug_info.get("need_history_response"),
+                    "referenced_turn": debug_info.get("referenced_turn_id"),
+                    "history_text_snippet": (
+                        debug_info.get("history_text", "")[:200] + "..."
+                        if debug_info.get("history_text")
+                        else None
+                    ),
+                    "action_menu": response.action_menu,
+                    "recommend_questions": response.recommend_questions,
+                },
             })
 
-        st.session_state.processing = False
-        st.rerun()
+            # P0: 缓存待点选响应，其余状态清除
+            st.session_state.pending_resp = (
+                response if response.interaction_state == InteractionState.AWAITING_CUSTOMER_SELECTION
+                else None)
 
-with col_right:
-    st.subheader("调试面板")
+            # 推荐问题
+            if response.recommend_questions and response.interaction_state != InteractionState.AWAITING_CUSTOMER_SELECTION:
+                st.session_state.messages.append({
+                    "role": "assistant",
+                    "content": "💡 " + " | ".join(
+                        f"*{q}*" for q in response.recommend_questions
+                    ),
+                })
 
-    tab1, tab2, tab3, tab4 = st.tabs(["全局状态", "记忆模块", "处理历史", "长期记忆"])
+            st.session_state.processing = False
+            st.rerun()
 
-    with tab1:
-        try:
-            state = pipeline.global_state.get(session_id)
-            st.json({
-                "session_id": state.get("session_id"),
-                "current_turn_id": state.get("current_turn_id"),
-                "anchor_customer": state.get("anchor_customer"),
-                "need_history_response": state.get("need_history_response"),
-                "referenced_turn_id": state.get("referenced_turn_id"),
-                "last_turn": state.get("last_turn"),
-                "recent_turns": state.get("recent_turns"),
-                "guide_state": state.get("guide_state"),
-                "answered_intents": state.get("answered_intents"),
-            })
-        except Exception as e:
-            st.error(f"读取失败: {e}")
+    with col_right:
+        st.subheader("调试面板")
 
-    with tab2:
-        turn_id = st.number_input("查询轮次", min_value=1, value=1, step=1)
-        if st.button("查询"):
-            record = pipeline.memory_store.get_full_record(session_id, int(turn_id))
-            if record:
-                st.json(record)
-            else:
-                st.info("该轮次无记录")
+        tab1, tab2, tab3, tab4 = st.tabs(["全局状态", "记忆模块", "处理历史", "长期记忆"])
 
-    with tab3:
-        st.write(f"共 {len(st.session_state.debug_history)} 轮")
-        for i, d in enumerate(reversed(st.session_state.debug_history)):
-            with st.expander(f"第 {len(st.session_state.debug_history) - i} 轮: {d.get('intent_code', 'N/A')}"):
-                st.json(d)
+        with tab1:
+            try:
+                state = pipeline.global_state.get(session_id)
+                st.json({
+                    "session_id": state.get("session_id"),
+                    "current_turn_id": state.get("current_turn_id"),
+                    "anchor_customer": state.get("anchor_customer"),
+                    "need_history_response": state.get("need_history_response"),
+                    "referenced_turn_id": state.get("referenced_turn_id"),
+                    "last_turn": state.get("last_turn"),
+                    "recent_turns": state.get("recent_turns"),
+                    "guide_state": state.get("guide_state"),
+                    "answered_intents": state.get("answered_intents"),
+                })
+            except Exception as e:
+                st.error(f"读取失败: {e}")
 
-    with tab4:
-        lt = pipeline.long_term_memory.get_profile(st.session_state.sim_user) or {}
-        st.json(lt)
+        with tab2:
+            turn_id = st.number_input("查询轮次", min_value=1, value=1, step=1)
+            if st.button("查询"):
+                record = pipeline.memory_store.get_full_record(session_id, int(turn_id))
+                if record:
+                    st.json(record)
+                else:
+                    st.info("该轮次无记录")
+
+        with tab3:
+            st.write(f"共 {len(st.session_state.debug_history)} 轮")
+            for i, d in enumerate(reversed(st.session_state.debug_history)):
+                with st.expander(f"第 {len(st.session_state.debug_history) - i} 轮: {d.get('intent_code', 'N/A')}"):
+                    st.json(d)
+
+        with tab4:
+            lt = pipeline.long_term_memory.get_profile(st.session_state.sim_user) or {}
+            st.json(lt)
+
+# ── 页面切换 ──
+st.sidebar.radio("导航", ["对话界面", "指标看板"], key="page")
 
 # ── 侧边栏: 会话管理 ──
 # P1: 用户切换时清空对话历史（selectbox 的 key="sim_user" 确保每次 rerun 读取最新值）
