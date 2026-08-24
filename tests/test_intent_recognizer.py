@@ -168,8 +168,8 @@ class _FakeLLM:
     def __init__(self, answer: str):
         self.answer = answer
 
-    def call(self, prompt: str, response_format: str | None = None) -> str:
-        return self.answer
+    def call(self, prompt: str, response_format: str | None = None) -> tuple[str, dict]:
+        return self.answer, {"total_tokens": 50, "prompt_tokens": 25, "completion_tokens": 25}
 
 
 def test_recognize_multi_overrides_llm_single():

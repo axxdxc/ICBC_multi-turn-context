@@ -110,9 +110,9 @@ class _CaptureLLM:
         self.answer = answer
         self.last_prompt = None
 
-    def call(self, prompt: str) -> str:
+    def call(self, prompt: str) -> tuple[str, dict]:
         self.last_prompt = prompt
-        return self.answer
+        return self.answer, {"total_tokens": 50, "prompt_tokens": 25, "completion_tokens": 25}
 
 
 def test_execute_multi_covers_all_intents():
