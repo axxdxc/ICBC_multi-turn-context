@@ -70,7 +70,8 @@ def _render_selection(response):
 # ── 页面路由 ──
 if st.session_state.page == "指标看板":
     # 全屏渲染指标看板
-    render_dashboard(st.session_state.session_id, pipeline.metrics_store)
+    render_dashboard(st.session_state.session_id, pipeline.metrics_store,
+                     st.session_state.sim_user)
 else:
     # ── 对话界面 ──
     col_left, col_right = st.columns([3, 2])

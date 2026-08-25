@@ -233,6 +233,53 @@ div:has(> div [data-marker="topbar"]) {
   font-size: 12px; line-height: 20px; padding: 0 10px; border-radius: 999px;
   text-align: center; white-space: nowrap;
 }
+
+/* ── 指标看板 ── */
+[data-marker="dashboard-heading"] {
+  font-size: 24px; text-align: center; color: var(--accent-cyan);
+  text-shadow: 0 0 10px var(--border-glow); margin: 4px 0;
+}
+[data-marker="dashboard-heading"]::before,
+[data-marker="dashboard-heading"]::after {
+  content: ""; display: inline-block; width: 80px; height: 1px;
+  vertical-align: middle; margin: 0 16px;
+}
+[data-marker="dashboard-heading"]::before { background: linear-gradient(90deg, transparent, var(--accent-cyan)); }
+[data-marker="dashboard-heading"]::after { background: linear-gradient(90deg, var(--accent-cyan), transparent); }
+[data-marker="dashboard-meta"] { text-align: right; font-size: 12px; color: var(--text-muted); }
+[data-marker="dashboard-empty"] { text-align: center; color: var(--text-muted); padding: 48px 0; }
+
+/* 霓虹指标卡：青蓝边框 + 内发光 + 四角 L 装饰（8 段渐变，零额外 DOM） */
+[data-testid="stVerticalBlockBorderWrapper"]:has([data-marker="metric-card"]) {
+  border-color: var(--border-accent) !important;
+  box-shadow: inset 0 0 20px rgba(0,212,255,0.05), 0 0 8px var(--border-glow);
+  background-image:
+    linear-gradient(var(--accent-cyan), var(--accent-cyan)),
+    linear-gradient(var(--accent-cyan), var(--accent-cyan)),
+    linear-gradient(var(--accent-cyan), var(--accent-cyan)),
+    linear-gradient(var(--accent-cyan), var(--accent-cyan)),
+    linear-gradient(var(--accent-cyan), var(--accent-cyan)),
+    linear-gradient(var(--accent-cyan), var(--accent-cyan)),
+    linear-gradient(var(--accent-cyan), var(--accent-cyan)),
+    linear-gradient(var(--accent-cyan), var(--accent-cyan));
+  background-repeat: no-repeat;
+  background-size: 14px 2px, 2px 14px, 14px 2px, 2px 14px,
+                   14px 2px, 2px 14px, 14px 2px, 2px 14px;
+  background-position: top left, top left, top right, top right,
+                       bottom left, bottom left, bottom right, bottom right;
+}
+[data-marker="metric-label"] { font-size: 13px; color: var(--text-secondary); }
+[data-marker="metric-value"] {
+  font-size: 32px; font-weight: 700; color: var(--accent-cyan);
+  font-family: "JetBrains Mono", "Consolas", "Menlo", monospace;
+  white-space: nowrap;                     /* spec §3.6：1280px 不折行 */
+  line-height: 1.2;
+}
+[data-marker="metric-delta"] { font-size: 12px; }
+[data-marker="chart-title"] {
+  font-size: 14px; color: var(--text-secondary);
+  border-left: 3px solid var(--accent-cyan); padding-left: 8px; margin-bottom: 8px;
+}
 """
 
 
