@@ -26,7 +26,7 @@ _STAGE_LABELS = {
     "stage_persist_ms": "Persist",
 }
 
-_CHART_HEIGHT = 220
+_CHART_HEIGHT = 260  # spec §6.4 目标 ~260px
 
 
 def _format_ms(ms: float | None) -> str:
@@ -74,10 +74,10 @@ def _render_title_bar(session_id: str, user_id: str) -> None:
                 f' ｜ 用户: {user_id}</div>', unsafe_allow_html=True)
 
 
-def _metric_card(col, label, value, delta_text, delta_color=None, spark_values=None):
-    """渲染单个霓虹指标卡片。"""
+def _metric_card(col, idx, label, value, delta_text, delta_color=None, spark_values=None):
+    """渲染单个霓虹指标卡片。key 发出 .st-key-metric-card-{idx}，CSS 由此锚定（1.60.0 无 BorderWrapper testid）。"""
     with col:
-        with st.container(border=True):
+        with st.container(border=True, key=f"metric-card-{idx}"):
             st.markdown('<div data-marker="metric-card"></div>', unsafe_allow_html=True)
             st.markdown(f'<div data-marker="metric-label">▎{label}</div>', unsafe_allow_html=True)
             st.markdown(f'<div data-marker="metric-value">{value}</div>', unsafe_allow_html=True)
@@ -202,32 +202,32 @@ def render_dashboard(session_id: str, store: MetricsStore, user_id: str = "—")
 
     # ── 4 个霓虹指标卡片 ──
     cols = st.columns(4)
-    _metric_card(cols[0], "⏱ 响应时间", _format_ms(avg_response),
+    _metric_card(cols[0], 0, "⏱ 响应时间", _format_ms(avg_response),
                  resp_delta, TOKENS["accent-green"], resp_series)
-    _metric_card(cols[1], "🔤 Token 消耗",
+    _metric_card(cols[1], 1, "🔤 Token 消耗",
                  f"{avg_tokens:.0f}/轮" if avg_tokens else "—/轮",
                  tok_delta, TOKENS["accent-green"], tok_series)
-    _metric_card(cols[2], "❓ 引导率", f"{guidance_rate * 100:.1f}%",
+    _metric_card(cols[2], 2, "❓ 引导率", f"{guidance_rate * 100:.1f}%",
                  f"{guidance_count}/{total_turns} 轮" if guidance_count else "无引导")
-    _metric_card(cols[3], "✅ 引导成功率",
+    _metric_card(cols[3], 3, "✅ 引导成功率",
                  f"{guidance_success * 100:.0f}%" if guidance_success is not None else "—",
                  f"{guidance_resolved}/{guidance_count}" if guidance_count else "—")
 
     # ── 兜底率横幅（红绿灯三态）──
     _render_exhausted_banner(exhausted_rate, exhausted, total_turns)
 
-    # ── 3 图全宽纵向排列（决策 #14）──
-    with st.container(border=True):
+    # ── 3 图全宽纵向排列（决策 #14）；key 发出 .st-key-chart-*，CSS 由此锚定 ──
+    with st.container(border=True, key="chart-resp"):
         st.markdown('<div data-marker="chart-title">📈 响应时间趋势</div>',
                     unsafe_allow_html=True)
         _chart_response_time(store, session_id)
 
-    with st.container(border=True):
+    with st.container(border=True, key="chart-intent"):
         st.markdown('<div data-marker="chart-title">🍩 意图分布</div>',
                     unsafe_allow_html=True)
         _chart_intent_distribution(store, session_id)
 
-    with st.container(border=True):
+    with st.container(border=True, key="chart-stage"):
         st.markdown('<div data-marker="chart-title">📊 各阶段耗时分解</div>',
                     unsafe_allow_html=True)
         _chart_stage_timing(store, session_id)

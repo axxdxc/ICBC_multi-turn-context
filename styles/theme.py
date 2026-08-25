@@ -51,8 +51,8 @@ def _tokens_css() -> str:
     return f":root {{\n{lines}\n}}"
 
 
-# 选择器基线：Streamlit 1.60.0。一律用 [data-testid] / [data-marker] 锚定，
-# 不用 :first-child 类裸位置选择器（spec §4.3）。
+# 选择器基线：Streamlit 1.60.0。一律用 [data-testid] / [data-marker] / .st-key-*
+# 锚定，不用 :first-child 类裸位置选择器（spec §4.3）。
 THEME_CSS = _tokens_css() + """
 /* ═════ 全局主题 · 选择器基线 Streamlit 1.60.0 ═════ */
 
@@ -79,14 +79,19 @@ footer { visibility: hidden; }
 ::-webkit-scrollbar-thumb { background: var(--border-card); border-radius: 4px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--border-accent); }
 
-/* ── 通用卡片（st.container(border=True)）── */
-[data-testid="stVerticalBlockBorderWrapper"] {
+/* ── 通用卡片（st.container(border=True, key=...)）──
+   1.60.0 无 stVerticalBlockBorderWrapper：border 经 emotion prop 直接画在
+   stVerticalBlock 同名 div 上。锚定受控 .st-key-* 类；禁用
+   [data-testid="stVerticalBlock"]:has()（会命中列/页面根等祖先块）。 */
+.st-key-metric-card-0, .st-key-metric-card-1, .st-key-metric-card-2, .st-key-metric-card-3,
+.st-key-chart-resp, .st-key-chart-intent, .st-key-chart-stage {
   background: var(--bg-card);
   border-color: var(--border-card) !important;
   border-radius: 6px;
   transition: border-color .15s ease, box-shadow .15s ease;
 }
-[data-testid="stVerticalBlockBorderWrapper"]:hover {
+/* 图表卡片 hover：外发光（指标卡有独立 hover，见下方霓虹规则） */
+.st-key-chart-resp:hover, .st-key-chart-intent:hover, .st-key-chart-stage:hover {
   border-color: var(--border-accent) !important;
   box-shadow: 0 0 12px var(--border-glow);
 }
@@ -153,33 +158,51 @@ footer { visibility: hidden; }
   background: var(--bg-card-hover);
 }
 
-/* ── tabs / expander / json / code ── */
-.stTabs [data-baseweb="tab-list"] {
+/* ── tabs / expander / json / code ──
+   1.60.0 为 react-aria tabs，无 data-baseweb：tab-list 以 role 锚定，
+   选中下划线是 tab 内的 .react-aria-SelectionIndicator 条（非 border）。 */
+[data-testid="stTabs"] [role="tablist"] {
   background: var(--bg-card);
   border: 1px solid var(--border-card);
   border-radius: 6px;
   gap: 2px;
 }
-.stTabs [data-baseweb="tab"] { background: transparent; color: var(--text-secondary); }
-.stTabs [data-baseweb="tab"]:hover { color: var(--text-primary); }
-.stTabs [data-baseweb="tab"][aria-selected="true"] {
-  color: var(--text-primary);
-  border-bottom-color: var(--accent-cyan);
+[data-testid="stTab"] { background: transparent; color: var(--text-secondary); }
+[data-testid="stTab"][data-hovered] { color: var(--text-primary); }
+[data-testid="stTab"][data-selected] { color: var(--text-primary); }
+[data-testid="stTab"][data-selected] .react-aria-SelectionIndicator {
+  background-color: var(--accent-cyan);
 }
 [data-testid="stExpander"] { background: var(--bg-card); border: 1px solid var(--border-card); }
 [data-testid="stExpander"] summary { color: var(--text-secondary); }
 [data-testid="stJson"] { background: var(--bg-input); border: 1px solid var(--border-card); }
 pre { background: var(--bg-input); border: 1px solid var(--border-card); border-radius: 6px; }
 
-/* ── selectbox 下拉弹层 ── */
-.stSelectbox [data-baseweb="select"] > div {
+/* ── selectbox 控件与下拉弹层 ──
+   1.60.0 为 react-aria 浮层，无 baseweb select/popover：弹层锚定
+   stSelectboxVirtualDropdown，选项为 [role="option"]（data-hovered 悬停态）。
+   控件外框无独立 testid，用 :has(> input) 在 testid 作用域内精确命中
+   唯一直接包裹 input 的框（无 :has 时仅退化回原生深色，弹层样式不受影响）。 */
+[data-testid="stSelectbox"] div:has(> input) {
   background: var(--bg-input);
   border-color: var(--border-card);
 }
-[data-baseweb="popover"] { background: var(--bg-card); border: 1px solid var(--border-card); }
-[data-baseweb="popover"] li { background: var(--bg-card); color: var(--text-primary); }
-[data-baseweb="popover"] li:hover { background: var(--bg-card-hover); }
-[data-baseweb="popover"] li[aria-selected="true"] {
+[data-testid="stSelectbox"] div:has(> input):focus-within {
+  border-color: var(--border-accent);
+}
+[data-testid="stSelectboxVirtualDropdown"] {
+  background: var(--bg-card);
+  border: 1px solid var(--border-card);
+}
+[data-testid="stSelectboxVirtualDropdown"] [role="option"] {
+  background: var(--bg-card);
+  color: var(--text-primary);
+}
+[data-testid="stSelectboxVirtualDropdown"] [role="option"][data-hovered],
+[data-testid="stSelectboxVirtualDropdown"] [role="option"][data-focused] {
+  background: var(--bg-card-hover);
+}
+[data-testid="stSelectboxVirtualDropdown"] [role="option"][aria-selected="true"] {
   background: var(--accent-cyan);
   color: var(--bg-page);
 }
@@ -195,8 +218,10 @@ pre { background: var(--bg-input); border: 1px solid var(--border-card); border-
   letter-spacing: 1px;
   text-transform: none;
 }
+/* 1.60.0 无 stSidebarCollapsedControl：收起态展开按钮为 stExpandSidebarButton
+   （testid 直接在 button 上）；折叠按钮 testid 仍在外层包裹元素上。 */
 [data-testid="stSidebarCollapseButton"] button,
-[data-testid="stSidebarCollapsedControl"] button {
+[data-testid="stExpandSidebarButton"] {
   background: var(--bg-card);
   color: var(--text-secondary);
 }
@@ -210,9 +235,9 @@ pre { background: var(--bg-input); border: 1px solid var(--border-card); border-
   box-shadow: 0 0 12px var(--border-glow);
 }
 
-/* ── 顶部导航栏（锚点：容器内 [data-marker="topbar"]；:has 需 Chrome/Edge 105+，
-      实测不兼容时回退基于 key 的属性链）── */
-div:has(> div [data-marker="topbar"]) {
+/* ── 顶部导航栏（锚点：st.container(key="topbar") 发出的 .st-key-topbar，
+      单一元素；旧 :has() 锚点会命中块/元素容器/markdown 容器三层嵌套）── */
+div.st-key-topbar {
   position: sticky;
   top: 0;
   z-index: 999990;
@@ -249,8 +274,9 @@ div:has(> div [data-marker="topbar"]) {
 [data-marker="dashboard-meta"] { text-align: right; font-size: 12px; color: var(--text-muted); }
 [data-marker="dashboard-empty"] { text-align: center; color: var(--text-muted); padding: 48px 0; }
 
-/* 霓虹指标卡：青蓝边框 + 内发光 + 四角 L 装饰（8 段渐变，零额外 DOM） */
-[data-testid="stVerticalBlockBorderWrapper"]:has([data-marker="metric-card"]) {
+/* 霓虹指标卡：青蓝边框 + 内发光 + 四角 L 装饰（8 段渐变，零额外 DOM）。
+   锚定卡片容器的受控 key（metric-card-0..3），不用 :has() 上溯祖先块。 */
+.st-key-metric-card-0, .st-key-metric-card-1, .st-key-metric-card-2, .st-key-metric-card-3 {
   border-color: var(--border-accent) !important;
   box-shadow: inset 0 0 20px color-mix(in srgb, var(--accent-cyan) 5%, transparent), 0 0 8px var(--border-glow);
   background-image:
@@ -267,6 +293,11 @@ div:has(> div [data-marker="topbar"]) {
                    14px 2px, 2px 14px, 14px 2px, 2px 14px;
   background-position: top left, top left, top right, top right,
                        bottom left, bottom left, bottom right, bottom right;
+}
+/* 指标卡 hover：保留内发光、仅加强外发光（阴影叠加而非整体替换） */
+.st-key-metric-card-0:hover, .st-key-metric-card-1:hover,
+.st-key-metric-card-2:hover, .st-key-metric-card-3:hover {
+  box-shadow: inset 0 0 20px color-mix(in srgb, var(--accent-cyan) 5%, transparent), 0 0 12px var(--border-glow);
 }
 [data-marker="metric-label"] { font-size: 13px; color: var(--text-secondary); }
 [data-marker="metric-value"] {
