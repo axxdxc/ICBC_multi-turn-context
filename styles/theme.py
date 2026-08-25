@@ -252,7 +252,7 @@ div:has(> div [data-marker="topbar"]) {
 /* 霓虹指标卡：青蓝边框 + 内发光 + 四角 L 装饰（8 段渐变，零额外 DOM） */
 [data-testid="stVerticalBlockBorderWrapper"]:has([data-marker="metric-card"]) {
   border-color: var(--border-accent) !important;
-  box-shadow: inset 0 0 20px rgba(0,212,255,0.05), 0 0 8px var(--border-glow);
+  box-shadow: inset 0 0 20px color-mix(in srgb, var(--accent-cyan) 5%, transparent), 0 0 8px var(--border-glow);
   background-image:
     linear-gradient(var(--accent-cyan), var(--accent-cyan)),
     linear-gradient(var(--accent-cyan), var(--accent-cyan)),
