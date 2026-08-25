@@ -60,54 +60,64 @@ def render_chat_page(pipeline, session_id: str) -> None:
             _render_selection(st.session_state.pending_resp, pipeline)
 
         # 输入框
+        # chip 两段式：processing 必须整段覆盖一次 run 才能被顶栏渲染出来。
+        # 提交当轮只记账（用户消息入历史 + 置位 + rerun），不触发 Pipeline；
+        # 下一轮 render_top_bar 先读到 processing=True（chip 送达前端），
+        # 随后在下方执行 Pipeline，try/finally 保证异常也能清位，不残留僵尸 chip。
         if user_input := st.chat_input("请输入您的问题..."):
+            st.session_state.pending_input = user_input
             st.session_state.processing = True
             st.session_state.messages.append({"role": "user", "content": user_input})
+            st.rerun()
 
-            # 调用 Pipeline（P1: 传 user_id）
-            response = pipeline.process(session_id, user_input,
-                                        user_id=st.session_state.sim_user)
+        if st.session_state.get("pending_input") is not None:
+            user_input = st.session_state.pending_input
+            st.session_state.pending_input = None
+            try:
+                # 调用 Pipeline（P1: 传 user_id）
+                response = pipeline.process(session_id, user_input,
+                                            user_id=st.session_state.sim_user)
 
-            # 调试信息
-            debug_info = response.debug_info
-            st.session_state.debug_history.append(debug_info)
+                # 调试信息
+                debug_info = response.debug_info
+                st.session_state.debug_history.append(debug_info)
 
-            st.session_state.messages.append({
-                "role": "assistant",
-                "content": response.answer_text,
-                "debug": {
-                    "rewritten_query": debug_info.get("rewritten_query"),
-                    "company_names": debug_info.get("company_names"),
-                    "intent_code": debug_info.get("intent_code"),
-                    "intent_codes": debug_info.get("intent_codes"),
-                    "confidence": debug_info.get("confidence"),
-                    "need_history": debug_info.get("need_history_response"),
-                    "referenced_turn": debug_info.get("referenced_turn_id"),
-                    "history_text_snippet": (
-                        debug_info.get("history_text", "")[:200] + "..."
-                        if debug_info.get("history_text")
-                        else None
-                    ),
-                    "action_menu": response.action_menu,
-                    "recommend_questions": response.recommend_questions,
-                },
-            })
-
-            # P0: 缓存待点选响应，其余状态清除
-            st.session_state.pending_resp = (
-                response if response.interaction_state == InteractionState.AWAITING_CUSTOMER_SELECTION
-                else None)
-
-            # 推荐问题
-            if response.recommend_questions and response.interaction_state != InteractionState.AWAITING_CUSTOMER_SELECTION:
                 st.session_state.messages.append({
                     "role": "assistant",
-                    "content": "💡 " + " | ".join(
-                        f"*{q}*" for q in response.recommend_questions
-                    ),
+                    "content": response.answer_text,
+                    "debug": {
+                        "rewritten_query": debug_info.get("rewritten_query"),
+                        "company_names": debug_info.get("company_names"),
+                        "intent_code": debug_info.get("intent_code"),
+                        "intent_codes": debug_info.get("intent_codes"),
+                        "confidence": debug_info.get("confidence"),
+                        "need_history": debug_info.get("need_history_response"),
+                        "referenced_turn": debug_info.get("referenced_turn_id"),
+                        "history_text_snippet": (
+                            debug_info.get("history_text", "")[:200] + "..."
+                            if debug_info.get("history_text")
+                            else None
+                        ),
+                        "action_menu": response.action_menu,
+                        "recommend_questions": response.recommend_questions,
+                    },
                 })
 
-            st.session_state.processing = False
+                # P0: 缓存待点选响应，其余状态清除
+                st.session_state.pending_resp = (
+                    response if response.interaction_state == InteractionState.AWAITING_CUSTOMER_SELECTION
+                    else None)
+
+                # 推荐问题
+                if response.recommend_questions and response.interaction_state != InteractionState.AWAITING_CUSTOMER_SELECTION:
+                    st.session_state.messages.append({
+                        "role": "assistant",
+                        "content": "💡 " + " | ".join(
+                            f"*{q}*" for q in response.recommend_questions
+                        ),
+                    })
+            finally:
+                st.session_state.processing = False
             st.rerun()
 
     with col_right:
