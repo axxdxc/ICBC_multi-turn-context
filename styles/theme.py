@@ -1,0 +1,233 @@
+"""全局主题：TOKENS 为唯一颜色源，THEME_CSS 由 TOKENS 拼接生成。
+
+导出：
+- TOKENS      dict，22 个颜色 Token（唯一颜色源，审计 P2）
+- THEME_CSS   str，注入页面的全部覆盖 CSS（选择器基线：Streamlit 1.60.0）
+- APP_TITLE / APP_SUBTITLE / NAV_PAGES  顶栏文案常量
+- inject_theme()            注入 THEME_CSS（set_page_config 之后、内容之前调用）
+- apply_dark_theme(chart)   altair 六层深色配置
+"""
+
+import streamlit as st
+
+APP_TITLE = "岗位智能体多轮上下文模块设计"
+APP_SUBTITLE = "验证问题重构 + 全局状态 + 记忆模块在多轮对话中的可行性"
+NAV_PAGES = ["对话界面", "指标看板"]
+
+TOKENS = {
+    # 背景层
+    "bg-page": "#060d1a",
+    "bg-card": "#0c1a2e",
+    "bg-card-hover": "#112240",
+    "bg-input": "#0a1628",
+    # 边框与分割
+    "border-card": "#1e3a5f",
+    "border-accent": "#00d4ff",
+    "border-glow": "rgba(0, 212, 255, 0.3)",
+    # 文字
+    "text-primary": "#e8f4ff",
+    "text-secondary": "#8ba3c7",
+    "text-muted": "#6d8db3",   # 审计 P1 提亮（原 #5a7a9e 仅 3.9:1）
+    # 强调色
+    "accent-cyan": "#00d4ff",
+    "accent-green": "#00e676",
+    "accent-yellow": "#ffd600",
+    "accent-red": "#ff5252",
+    "accent-purple": "#b388ff",
+    "accent-orange": "#ff9100",
+    # 图表色板（按顺序循环）
+    "chart-1": "#00d4ff",
+    "chart-2": "#00e676",
+    "chart-3": "#ffd600",
+    "chart-4": "#ff5252",
+    "chart-5": "#b388ff",
+    "chart-6": "#ff9100",
+}
+
+
+def _tokens_css() -> str:
+    """由 TOKENS 生成 :root 变量块，保证与 Python 侧永远一致。"""
+    lines = "\n".join(f"  --{name}: {value};" for name, value in TOKENS.items())
+    return f":root {{\n{lines}\n}}"
+
+
+# 选择器基线：Streamlit 1.60.0。一律用 [data-testid] / [data-marker] 锚定，
+# 不用 :first-child 类裸位置选择器（spec §4.3）。
+THEME_CSS = _tokens_css() + """
+/* ═════ 全局主题 · 选择器基线 Streamlit 1.60.0 ═════ */
+
+/* ── 基础底色与字体 ── */
+.stApp { background-color: var(--bg-page); }
+html, body, [class*="css"] { color: var(--text-primary); }
+.stApp, body, html { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+
+/* ── 隐藏默认 header / 菜单 / 页脚，主区顶部留白收紧 ── */
+header[data-testid="stHeader"] { display: none; }
+#MainMenu { visibility: hidden; }
+footer { visibility: hidden; }
+[data-testid="stMainBlockContainer"] { padding-top: 1rem; }
+
+/* ── 可访问性：焦点可见 + 动效敏感 ── */
+:focus-visible { outline: 2px solid var(--accent-cyan); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
+
+/* ── 滚动条 ── */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border-card); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: var(--border-accent); }
+
+/* ── 通用卡片（st.container(border=True)）── */
+[data-testid="stVerticalBlockBorderWrapper"] {
+  background: var(--bg-card);
+  border-color: var(--border-card) !important;
+  border-radius: 6px;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+[data-testid="stVerticalBlockBorderWrapper"]:hover {
+  border-color: var(--border-accent) !important;
+  box-shadow: 0 0 12px var(--border-glow);
+}
+
+/* ── 按钮：默认=描边次按钮；type="primary"=青蓝实心主按钮 ── */
+.stButton > button, .stFormSubmitButton > button {
+  background: transparent;
+  border: 1px solid var(--border-card);
+  color: var(--text-secondary);
+  border-radius: 6px;
+  transition: all .15s ease;
+}
+.stButton > button:hover, .stFormSubmitButton > button:hover {
+  background: transparent;
+  border-color: var(--border-accent);
+  color: var(--text-primary);
+}
+.stButton > button[kind="primary"], .stFormSubmitButton > button[kind="primary"] {
+  background: var(--accent-cyan);
+  border-color: var(--accent-cyan);
+  color: var(--bg-page);
+  font-weight: 600;
+}
+.stButton > button[kind="primary"]:hover { filter: brightness(1.15); }
+
+/* ── 输入框 ── */
+.stTextInput input, .stTextArea textarea, .stNumberInput input {
+  background: var(--bg-input);
+  border: 1px solid var(--border-card);
+  color: var(--text-primary);
+}
+.stTextInput input::placeholder, .stTextArea textarea::placeholder { color: var(--text-muted); }
+.stTextInput input:focus, .stTextArea textarea:focus, .stNumberInput input:focus {
+  border-color: var(--border-accent);
+  box-shadow: 0 0 8px var(--border-glow);
+}
+
+/* ── chat_input 三层覆盖（容器 / textarea / 发送按钮，spec §3.4）── */
+[data-testid="stChatInput"] { background: transparent; border: none; }
+[data-testid="stChatInput"] textarea {
+  background: var(--bg-input);
+  border: 1px solid var(--border-card);
+  color: var(--text-primary);
+}
+[data-testid="stChatInput"] textarea::placeholder { color: var(--text-muted); }
+[data-testid="stChatInput"] textarea:focus {
+  border-color: var(--border-accent);
+  box-shadow: 0 0 8px var(--border-glow);
+}
+[data-testid="stChatInput"] button {
+  background: var(--bg-card);
+  border: 1px solid var(--border-card);
+}
+[data-testid="stChatInput"] button:hover { border-color: var(--border-accent); }
+[data-testid="stChatInput"] button svg { color: var(--text-secondary); }
+
+/* ── 聊天气泡（用户=悬浮色，助手=卡片色；头像 testid 若版本不符在验收时调整）── */
+[data-testid="stChatMessage"] {
+  background: var(--bg-card);
+  border: 1px solid var(--border-card);
+  border-radius: 6px;
+}
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
+  background: var(--bg-card-hover);
+}
+
+/* ── tabs / expander / json / code ── */
+.stTabs [data-baseweb="tab-list"] {
+  background: var(--bg-card);
+  border: 1px solid var(--border-card);
+  border-radius: 6px;
+  gap: 2px;
+}
+.stTabs [data-baseweb="tab"] { background: transparent; color: var(--text-secondary); }
+.stTabs [data-baseweb="tab"]:hover { color: var(--text-primary); }
+.stTabs [data-baseweb="tab"][aria-selected="true"] {
+  color: var(--text-primary);
+  border-bottom-color: var(--accent-cyan);
+}
+[data-testid="stExpander"] { background: var(--bg-card); border: 1px solid var(--border-card); }
+[data-testid="stExpander"] summary { color: var(--text-secondary); }
+[data-testid="stJson"] { background: var(--bg-input); border: 1px solid var(--border-card); }
+pre { background: var(--bg-input); border: 1px solid var(--border-card); border-radius: 6px; }
+
+/* ── selectbox 下拉弹层 ── */
+.stSelectbox [data-baseweb="select"] > div {
+  background: var(--bg-input);
+  border-color: var(--border-card);
+}
+[data-baseweb="popover"] { background: var(--bg-card); border: 1px solid var(--border-card); }
+[data-baseweb="popover"] li { background: var(--bg-card); color: var(--text-primary); }
+[data-baseweb="popover"] li:hover { background: var(--bg-card-hover); }
+[data-baseweb="popover"] li[aria-selected="true"] {
+  background: var(--accent-cyan);
+  color: var(--bg-page);
+}
+
+/* ── 侧边栏（含折叠按钮与收起态控件深色化，验收时确认遮罩无白色残块）── */
+[data-testid="stSidebar"] {
+  background: var(--bg-card);
+  border-right: 1px solid var(--border-card);
+}
+[data-testid="stSidebar"] :is(h2, h3) {
+  font-size: 11px;
+  color: var(--text-muted);
+  letter-spacing: 1px;
+  text-transform: none;
+}
+[data-testid="stSidebarCollapseButton"] button,
+[data-testid="stSidebarCollapsedControl"] button {
+  background: var(--bg-card);
+  color: var(--text-secondary);
+}
+
+/* ── altair tooltip（Vega-Lite 无 config 入口，走 CSS）── */
+.vg-tooltip {
+  background: var(--bg-card) !important;
+  color: var(--text-primary) !important;
+  border: 1px solid var(--border-card) !important;
+  border-radius: 6px;
+  box-shadow: 0 0 12px var(--border-glow);
+}
+"""
+
+
+def inject_theme() -> None:
+    """注入 THEME_CSS。在 set_page_config 之后、任何内容渲染之前调用。"""
+    st.markdown(f"<style>{THEME_CSS}</style>", unsafe_allow_html=True)
+
+
+def apply_dark_theme(chart):
+    """六层覆盖：view / axis / legend / title / mark / tooltip(见 CSS 层)。色值全部取自 TOKENS 单一源。"""
+    T = TOKENS
+    return (
+        chart.configure_view(stroke="transparent", fill="transparent")  # 背景透明，透出卡片底
+             .configure_axis(labelColor=T["text-muted"], titleColor=T["text-secondary"],
+                             domainColor=T["border-card"], tickColor=T["border-card"],
+                             gridColor="rgba(255,255,255,0.05)")
+             .configure_legend(labelColor=T["text-secondary"], titleColor=T["text-secondary"],
+                               fillColor="transparent", strokeColor="transparent",  # 环形图图例无白底
+                               orient="right")
+             .configure_title(color=T["text-primary"])
+             .configure_mark(color=T["accent-cyan"])  # 默认色；各图实际颜色由 encode 指定
+    )
