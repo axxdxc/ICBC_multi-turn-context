@@ -33,8 +33,10 @@ def test_chip_lifecycle_happy_path():
     at.session_state["processing"] = True
     at.run()
     assert not at.exception
-    assert any("topbar-chip" in (m.value or "") for m in at.markdown), \
-        "processing=True 时顶栏未渲染「处理中…」chip"
+    assert any(
+        'data-marker="topbar-chip">' in (m.value or "") and "<style>" not in (m.value or "")
+        for m in at.markdown
+    ), "processing=True 时顶栏未渲染「处理中…」chip"
 
 
 def test_pipeline_exception_clears_processing():
