@@ -2,14 +2,18 @@ import streamlit as st
 import json
 from pipeline.orchestrator import Pipeline
 from scenarios import SCENARIOS
+from styles.theme import APP_TITLE, inject_theme
 from utils.session_id import new_session_id
 from utils.schemas import InteractionState
 from metrics.metrics_dashboard import render_dashboard
 
-st.set_page_config(page_title="多轮上下文 Demo", layout="wide")
+# page 初始化必须在 set_page_config 之前（page_title 要带当前页，审计 P2 AT 播报）
+if "page" not in st.session_state:
+    st.session_state.page = "对话界面"
 
-st.title("多轮上下文对话 Demo")
-st.caption("验证问题重构 + 全局状态 + 记忆模块在多轮对话中的可行性")
+st.set_page_config(page_title=f"{APP_TITLE} · {st.session_state.page}", layout="wide")
+
+inject_theme()
 
 # ── 初始化 ──
 if "pipeline" not in st.session_state:
@@ -24,8 +28,6 @@ if "pending_resp" not in st.session_state:
     st.session_state.pending_resp = None
 if "processing" not in st.session_state:
     st.session_state.processing = False
-if "page" not in st.session_state:
-    st.session_state.page = "对话界面"
 
 pipeline = st.session_state.pipeline
 session_id = st.session_state.session_id

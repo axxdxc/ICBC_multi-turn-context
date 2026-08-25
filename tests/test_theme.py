@@ -47,3 +47,22 @@ def test_apply_dark_theme_config():
     assert cfg["legend"]["fillColor"] == "transparent"
     assert cfg["legend"]["orient"] == "right"
     assert cfg["title"]["color"] == TOKENS["text-primary"]
+
+
+from streamlit.testing.v1 import AppTest
+
+
+def test_config_toml_has_dark_theme():
+    toml_path = Path(__file__).resolve().parent.parent / ".streamlit" / "config.toml"
+    content = toml_path.read_text(encoding="utf-8")
+    assert 'base = "dark"' in content
+    assert 'primaryColor = "#00d4ff"' in content
+    assert 'backgroundColor = "#060d1a"' in content
+    assert 'secondaryBackgroundColor = "#0c1a2e"' in content
+    assert 'textColor = "#e8f4ff"' in content
+
+
+def test_app_boots_without_exception():
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+    assert not at.exception
