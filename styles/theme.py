@@ -280,6 +280,13 @@ div:has(> div [data-marker="topbar"]) {
   font-size: 14px; color: var(--text-secondary);
   border-left: 3px solid var(--accent-cyan); padding-left: 8px; margin-bottom: 8px;
 }
+
+/* ── 对话页列标题装饰（对话窗口 / 调试面板，左青蓝竖条）── */
+[data-testid="stColumn"] :is(h3, h4) {
+  color: var(--text-secondary);
+  border-left: 3px solid var(--accent-cyan);
+  padding-left: 8px;
+}
 """
 
 
