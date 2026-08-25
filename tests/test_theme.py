@@ -66,3 +66,33 @@ def test_app_boots_without_exception():
     at = AppTest.from_file(str(APP_PATH), default_timeout=30)
     at.run()
     assert not at.exception
+
+
+def test_radio_navigation_removed():
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+    assert len(at.radio) == 0, "侧边栏 radio 导航应已删除"
+
+
+def test_top_bar_buttons_switch_pages():
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+    assert not at.exception
+    # 两个导航按钮存在
+    at.button(key="nav_对话界面")
+    at.button(key="nav_指标看板")
+    # 切到指标看板
+    at.button(key="nav_指标看板").click().run()
+    assert not at.exception
+    assert at.session_state["page"] == "指标看板"
+    # 切回对话界面
+    at.button(key="nav_对话界面").click().run()
+    assert not at.exception
+    assert at.session_state["page"] == "对话界面"
+
+
+def test_chat_page_renders_chat_input():
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+    assert not at.exception
+    assert len(at.chat_input) == 1

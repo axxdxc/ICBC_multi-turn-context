@@ -209,6 +209,30 @@ pre { background: var(--bg-input); border: 1px solid var(--border-card); border-
   border-radius: 6px;
   box-shadow: 0 0 12px var(--border-glow);
 }
+
+/* ── 顶部导航栏（锚点：容器内 [data-marker="topbar"]；:has 需 Chrome/Edge 105+，
+      实测不兼容时回退基于 key 的属性链）── */
+div:has(> div [data-marker="topbar"]) {
+  position: sticky;
+  top: 0;
+  z-index: 999990;
+  min-height: 56px;                          /* 审计 P2：允许放大字体时撑高 */
+  background: var(--bg-card);                /* 必须不透明，滚动不透出内容 */
+  border-bottom: 1px solid var(--border-card);
+  margin: 0 -1rem;                           /* 抵消主区左右 padding，视觉全宽 */
+  width: calc(100% + 2rem);
+  padding: 8px 24px;
+}
+[data-marker="topbar-title"] {
+  font-size: 16px; font-weight: 700; color: var(--text-primary); line-height: 1.3;
+}
+[data-marker="topbar-subtitle"] { font-size: 12px; color: var(--text-muted); }
+[data-marker="topbar-chip"] {
+  border: 1px solid var(--accent-cyan);
+  color: var(--text-secondary);
+  font-size: 12px; line-height: 20px; padding: 0 10px; border-radius: 999px;
+  text-align: center; white-space: nowrap;
+}
 """
 
 
@@ -231,3 +255,32 @@ def apply_dark_theme(chart):
              .configure_title(color=T["text-primary"])
              .configure_mark(color=T["accent-cyan"])  # 默认色；各图实际颜色由 encode 指定
     )
+
+
+def _goto(page: str) -> None:
+    st.session_state.page = page
+
+
+def render_top_bar(current_page: str) -> None:
+    """渲染全宽粘性顶栏：左标题区，右「处理中…」chip + 两个导航按钮。"""
+    with st.container(key="topbar"):
+        st.markdown('<div data-marker="topbar"></div>', unsafe_allow_html=True)
+        left, right = st.columns([3, 2])
+        with left:
+            st.markdown(
+                f'<div data-marker="topbar-title">◈ {APP_TITLE}</div>'
+                f'<div data-marker="topbar-subtitle">{APP_SUBTITLE}</div>',
+                unsafe_allow_html=True)
+        with right:
+            cols = st.columns(3)
+            if st.session_state.get("processing"):
+                with cols[0]:
+                    st.markdown('<div data-marker="topbar-chip">处理中…</div>',
+                                unsafe_allow_html=True)
+            for i, page in enumerate(NAV_PAGES):
+                with cols[i + 1]:
+                    st.button(page,
+                              key=f"nav_{page}",
+                              on_click=_goto, args=(page,),
+                              type="primary" if page == current_page else "secondary",
+                              use_container_width=True)

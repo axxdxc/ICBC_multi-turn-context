@@ -2,7 +2,7 @@ import streamlit as st
 import json
 from pipeline.orchestrator import Pipeline
 from scenarios import SCENARIOS
-from styles.theme import APP_TITLE, inject_theme
+from styles.theme import APP_TITLE, inject_theme, render_top_bar   # 合并原 import
 from utils.session_id import new_session_id
 from utils.schemas import InteractionState
 from metrics.metrics_dashboard import render_dashboard
@@ -31,6 +31,7 @@ if "processing" not in st.session_state:
 
 pipeline = st.session_state.pipeline
 session_id = st.session_state.session_id
+render_top_bar(st.session_state.page)
 st.sidebar.selectbox("当前用户", ["U1001", "U1002"], key="sim_user")
 
 # ── 点选按钮渲染（模块级函数，P3: 避免每次 rerun 重定义）──
@@ -180,9 +181,6 @@ else:
         with tab4:
             lt = pipeline.long_term_memory.get_profile(st.session_state.sim_user) or {}
             st.json(lt)
-
-# ── 页面切换 ──
-st.sidebar.radio("导航", ["对话界面", "指标看板"], key="page")
 
 # ── 侧边栏: 会话管理 ──
 # P1: 用户切换时清空对话历史（selectbox 的 key="sim_user" 确保每次 rerun 读取最新值）
