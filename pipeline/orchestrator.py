@@ -113,7 +113,8 @@ class Pipeline:
 
         # ③ Rewriter + 写拉取标志 + ④ IntentRecognizer
         tr0 = time.perf_counter()
-        rewrite_result, intent_result = self._nlu(raw_query, state, session_id, user_id)
+        rewrite_result, intent_result = self._nlu(raw_query, state, session_id, user_id,
+                                                   timing=timing)
         timing["rewriter_ms"] = (time.perf_counter() - tr0) * 1000
 
         # ── 闲聊 ──
@@ -297,8 +298,10 @@ class Pipeline:
             (slots, results), state, exec_ctx=exec_ctx, lt_profile=lt_profile)
 
     def _nlu(self, raw_query: str, state: dict, session_id: str,
-             user_id: str = "U1001") -> tuple[RewriteResult, IntentResult]:
-        """Rewriter + 写拉取标志 + IntentRecognizer。"""
+             user_id: str = "U1001",
+             timing: dict | None = None) -> tuple[RewriteResult, IntentResult]:
+        """Rewriter + 写拉取标志 + IntentRecognizer。
+        若 timing 字典传入，填充 intent_ms 计时。"""
         # Rewriter
         rewrite_result = self.rewriter.rewrite(raw_query, state)
 
@@ -310,9 +313,12 @@ class Pipeline:
 
         # IntentRecognizer
         # raw_query 一并传入：多意图规则层用用户原话兜底补维度，防 rewriter 重构时丢词
+        ti0 = time.perf_counter()
         intent_result = self.intent_recognizer.recognize(
             rewrite_result.restructured_query, raw_query
         )
+        if timing is not None:
+            timing["intent_ms"] = (time.perf_counter() - ti0) * 1000
         return rewrite_result, intent_result
 
     def _customer_resolution(self, user_id: str, session_id: str, raw_query: str,
@@ -562,6 +568,7 @@ class Pipeline:
                              response_time_ms=tt,
                              total_tokens=total_tokens,
                              stage_rewriter_ms=(_timing or {}).get("rewriter_ms"),
+                             stage_intent_ms=(_timing or {}).get("intent_ms"),
                              stage_insight_ms=ti_ms,
                              stage_persist_ms=tp_ms)
 
