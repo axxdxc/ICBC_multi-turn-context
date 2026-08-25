@@ -24,6 +24,8 @@ if "pending_resp" not in st.session_state:
     st.session_state.pending_resp = None
 if "processing" not in st.session_state:
     st.session_state.processing = False
+if "page" not in st.session_state:
+    st.session_state.page = "对话界面"
 
 pipeline = st.session_state.pipeline
 session_id = st.session_state.session_id
